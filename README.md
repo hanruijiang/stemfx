@@ -1,0 +1,205 @@
+# StemFX
+
+Mixing-style representation learning via autoregressive FX-chain prediction.
+
+StemFX is a paired encoder–decoder for music mixing:
+
+* **BSFiLM Encoder** — Band-split CNN with FiLM conditioning + temporal
+  attention pooling. Maps a 4-stem 10-second audio segment to a single
+  L2-normalized 512-d embedding capturing mixing style.
+* **FX Chain Generator** — A 6-layer transformer decoder that, given a
+  pair of (original, target) embeddings, autoregressively emits a
+  per-stem FX chain in [multiafx](https://github.com/anonymous/multiafx)
+  format. The chain can be applied to the original stems to render a new
+  mix in the target style.
+
+The two are trained jointly on a Sep-Aug Pipeline: source-separated FMA
+stems are randomly remixed across songs and processed through random
+multilib FX chains; the model learns to recover the chain that explains
+the observed difference.
+
+---
+
+## Install
+
+```bash
+pip install stemfx
+```
+
+For training and evaluation:
+
+```bash
+pip install "stemfx[training,evaluation]"
+```
+
+For source separation of arbitrary mixtures, fetch the SCNet submodule:
+
+```bash
+git clone https://github.com/anonymous/stemfx.git
+cd stemfx
+git submodule update --init third_party/Music-Source-Separation-Training
+```
+
+---
+
+## Public API
+
+```python
+import stemfx
+import torchaudio
+
+model = stemfx.load()                          # downloads the paper checkpoint from HF Hub
+
+# 1) Embedding (works on a stems dict OR a mixture path)
+stems = {
+    "vocals": torchaudio.load("vocals.wav")[0],
+    "bass":   torchaudio.load("bass.wav")[0],
+    "drums":  torchaudio.load("drums.wav")[0],
+    "other":  torchaudio.load("other.wav")[0],
+}
+emb = model.embed(stems)                       # → (512,) L2-normalized
+
+# Pass an SCNet checkpoint and StemFX will separate mixtures internally:
+model = stemfx.load(scnet_model="path/to/scnet.ckpt",
+                    scnet_config="path/to/scnet.yaml")
+emb_a = model.embed("song_a.wav")              # mixture path → auto-separated
+emb_b = model.embed("song_b.wav")
+
+# 2) Predicting an FX chain from a pair of embeddings (multiafx-format)
+chain = model.transfer(emb_a, emb_b)
+# chain == {"vocals": [{"effect": "...", "params": {...}}, ...],
+#          "bass": [...], "drums": [...], "other": [...]}
+
+# 3) End-to-end audio: render the chain on song_a's stems
+result = model.transfer_audio("song_a.wav", "song_b.wav")
+print(result.pretty())                         # human-readable chain summary
+torchaudio.save("transferred.wav", result.mix, result.sample_rate)
+```
+
+`TransferResult` exposes:
+
+| field | type | description |
+|------|------|-------------|
+| `audio` | `dict[str, Tensor]` | per-stem rendered audio at 44.1 kHz |
+| `chain` | `dict[str, list[dict]]` | per-stem FX chain (multiafx format) |
+| `mix` | `Tensor` | (2, T) downmix of `audio` |
+| `sample_rate` | `int` | always 44100 |
+| `pretty()` | `str` | one-line-per-stem chain summary |
+
+---
+
+## Reproducing the paper
+
+### 1 · Preprocess audio (separate into 4 stems)
+
+```bash
+python pipeline/preprocess_fma.py \
+    --input_dir /path/to/fma_full/ \
+    --output_dir /path/to/fma_separated/ \
+    --scnet_model third_party/Music-Source-Separation-Training/model_scnet_masked_ep_111_sdr_9.8286.ckpt \
+    --scnet_config third_party/Music-Source-Separation-Training/configs/config_musdb18_scnet_xl_ihf.yaml \
+    --device cuda:0
+```
+
+### 2 · Apply random multilib FX chains (Sep-Aug)
+
+```bash
+python pipeline/augment_stems.py \
+    --source /path/to/fma_separated/ \
+    --output /path/to/fma_separated_augmented/ \
+    --min_fx 1 --max_fx 10 \
+    --workers 32
+```
+
+### 3 · Compute per-stem LUFS and emit `valid_tracks.json`
+
+Required for cross-song stem mixing during training (`mix_stems: true`):
+
+```bash
+python pipeline/compute_stem_lufs.py \
+    --dataset_dir /path/to/fma_separated_augmented/ \
+    --threshold -50.0 \
+    --num_workers 32
+```
+
+### 4 · Train
+
+```bash
+python train.py \
+    --config configs/default.yaml \
+    data.original_path=/path/to/fma_separated \
+    data.augmented_path=/path/to/fma_separated_augmented \
+    train.checkpoint_dir=checkpoints/stemfx_main \
+    train.log_dir=logs/stemfx_main \
+    train.device=cuda:0
+```
+
+CLI dotted overrides take precedence over the YAML file. See
+`configs/default.yaml` for the full set of knobs.
+
+---
+
+## Evaluation
+
+### Paired FX retrieval
+
+```bash
+python evaluate/retrieval.py \
+    --dataset /path/to/MUSDB18_paired_fx_corrected_5/ \
+    --checkpoint checkpoints/stemfx_main/best_checkpoint.pt \
+    --device cuda:0
+```
+
+### Style transfer (free + forced MRSTFT)
+
+```bash
+python evaluate/style_transfer.py \
+    --original_dir /path/to/MUSDB18_normalized/test \
+    --target_dir /path/to/MUSDB18_styled/test \
+    --checkpoint checkpoints/stemfx_main/best_checkpoint.pt \
+    --output_dir outputs/eval_st \
+    --num_examples 50
+```
+
+---
+
+## Directory layout
+
+```
+stemfx/                       # installed Python package
+    api.py                    # high-level inference wrapper
+    encoder.py                # BSFiLM Encoder
+    generator.py              # FX Chain Generator
+    model.py                  # StemFX nn.Module (encoder + generator)
+    tokenizer.py              # FX-chain tokenization (multiafx vocabulary)
+    losses.py                 # FXChainLoss, MultiResolutionSTFTLoss
+    separator.py              # SCNetSeparator (lazy SCNet submodule load)
+    weights.py                # HuggingFace Hub checkpoint resolution
+    mixing_features.py        # FiLM feature extractor (44.1 kHz)
+    normalization.py          # multiafx parameter ranges
+
+configs/default.yaml          # training config (paper main)
+data/sepaug_dataset.py        # Sep-Aug paired dataset + DataLoader
+pipeline/                     # data preprocessing scripts
+    preprocess_fma.py         # SCNet separation
+    augment_stems.py          # multilib FX augmentation
+    compute_stem_lufs.py      # per-stem LUFS + valid_tracks.json
+evaluate/                     # evaluation scripts
+    retrieval.py              # paired FX retrieval
+    style_transfer.py         # free + forced MRSTFT
+train.py                      # config-driven training entry point
+tests/                        # pytest smoke tests
+third_party/Music-Source-Separation-Training/   # SCNet (git submodule)
+```
+
+---
+
+## Citation
+
+```bibtex
+@article{stemfx,
+  title  = {Mixing Style Representation Learning via Autoregressive FX Chain Prediction},
+  author = {…},
+  year   = {2026},
+}
+```
