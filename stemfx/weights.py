@@ -7,9 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 
-# Default model location on HuggingFace Hub.
-# Set to the actual repo before release.
-DEFAULT_REPO = "anonymous/stemfx-bsfilm"
+DEFAULT_REPO = "barry-mir/stemfx-bsfilm"
 DEFAULT_FILENAME = "best_checkpoint.pt"
 
 

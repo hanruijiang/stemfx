@@ -1,4 +1,6 @@
-# StemFX
+<p align="center">
+  <img src="https://raw.githubusercontent.com/barry-mir/stemfx/main/assets/icon.png" alt="StemFX" width="320">
+</p>
 
 Mixing-style representation learning via autoregressive FX-chain prediction.
 
@@ -9,7 +11,7 @@ StemFX is a paired encoder–decoder for music mixing:
   L2-normalized 512-d embedding capturing mixing style.
 * **FX Chain Generator** — A 6-layer transformer decoder that, given a
   pair of (original, target) embeddings, autoregressively emits a
-  per-stem FX chain in [multiafx](https://github.com/anonymous/multiafx)
+  per-stem FX chain in [multiafx](https://github.com/barry-mir/multiafx)
   format. The chain can be applied to the original stems to render a new
   mix in the target style.
 
@@ -35,7 +37,7 @@ pip install "stemfx[training,evaluation]"
 For source separation of arbitrary mixtures, fetch the SCNet submodule:
 
 ```bash
-git clone https://github.com/anonymous/stemfx.git
+git clone https://github.com/barry-mir/stemfx.git
 cd stemfx
 git submodule update --init third_party/Music-Source-Separation-Training
 ```

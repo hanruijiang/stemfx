@@ -9,8 +9,10 @@ description = "Mixing style representation learning via autoregressive FX chain 
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
+authors = [{name = "Barry Cheng", email = "im31132@gmail.com"}]
 keywords = ["audio", "mixing", "style-transfer", "music-information-retrieval"]
 classifiers = [
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -48,9 +50,9 @@ evaluation = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/anonymous/stemfx"
-Documentation = "https://github.com/anonymous/stemfx/blob/main/docs"
-Issues = "https://github.com/anonymous/stemfx/issues"
+Homepage = "https://github.com/barry-mir/stemfx"
+Documentation = "https://github.com/barry-mir/stemfx/blob/main/docs"
+Issues = "https://github.com/barry-mir/stemfx/issues"
 
 [tool.setuptools.packages.find]
 include = ["stemfx*"]
