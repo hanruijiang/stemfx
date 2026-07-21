@@ -23,6 +23,9 @@ runs/
 *.pt
 !tests/fixtures/*.wav
 
+# Paper sources — keep private until published
+*.pdf
+
 # IDE
 .idea/
 .vscode/

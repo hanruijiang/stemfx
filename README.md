@@ -1,8 +1,19 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/barry-mir/stemfx/main/assets/icon.png" alt="StemFX" width="320">
-</p>
+# StemFX: Learning Mixing Style Representations via Autoregressive FX Chain Prediction on Source-Separated Stems
 
-Mixing-style representation learning via autoregressive FX-chain prediction.
+**Yuan-Chiao Cheng, Jui-Te Wu, Brian Chen, Yen-Tung Yeh, Yu-Hua Chen, Yi-Hsuan Yang**
+
+The official implementation of the ISMIR 2026 paper *"StemFX: Learning
+Mixing Style Representations via Autoregressive FX Chain Prediction on
+Source-Separated Stems"*.
+
+[**Paper**](https://arxiv.org/abs/2607.15634) &nbsp;|&nbsp;
+[**Demo**](https://barry-mir.github.io/stemfx-demo/) &nbsp;|&nbsp;
+[**Weights**](https://huggingface.co/barry-mir/stemfx-bsfilm)
+
+[![PyPI](https://img.shields.io/pypi/v/stemfx)](https://pypi.org/project/stemfx/)
+[![arXiv](https://img.shields.io/badge/arXiv-2607.15634-b31b1b)](https://arxiv.org/abs/2607.15634)
+[![Code License: MIT](https://img.shields.io/badge/code%20license-MIT-blue)](https://github.com/barry-mir/stemfx/blob/main/LICENSE)
+[![Paper License: CC BY 4.0](https://img.shields.io/badge/paper%20license-CC%20BY%204.0-lightgrey)](https://creativecommons.org/licenses/by/4.0/)
 
 StemFX is a paired encoder–decoder for music mixing:
 
@@ -199,9 +210,22 @@ third_party/Music-Source-Separation-Training/   # SCNet (git submodule)
 ## Citation
 
 ```bibtex
-@article{stemfx,
-  title  = {Mixing Style Representation Learning via Autoregressive FX Chain Prediction},
-  author = {…},
-  year   = {2026},
+@inproceedings{cheng2026stemfx,
+  title     = {{StemFX}: Learning Mixing Style Representations via Autoregressive
+               {FX} Chain Prediction on Source-Separated Stems},
+  author    = {Cheng, Yuan-Chiao and Wu, Jui-Te and Chen, Brian and
+               Yeh, Yen-Tung and Chen, Yu-Hua and Yang, Yi-Hsuan},
+  booktitle = {Proceedings of the 27th International Society for Music
+               Information Retrieval Conference (ISMIR)},
+  address   = {Abu Dhabi, UAE},
+  year      = {2026},
+  eprint    = {2607.15634},
+  archivePrefix = {arXiv},
+  primaryClass  = {eess.AS},
 }
 ```
+
+## License
+
+- **Code** (this repository): [MIT](LICENSE).
+- **Paper** and accompanying documentation: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
