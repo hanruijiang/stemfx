@@ -20,9 +20,13 @@ from stemfx.generator import FXChainGenerator
 from stemfx.losses import FXChainLoss, MultiResolutionSTFTLoss
 from stemfx.model import StemFX as StemFXNet
 from stemfx.tokenizer import FXChainTokenizer
-from stemfx.weights import resolve_checkpoint, default_checkpoint_path
+from stemfx.weights import (
+    resolve_checkpoint,
+    default_checkpoint_path,
+    default_scnet_path,
+)
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "load",
@@ -35,6 +39,7 @@ __all__ = [
     "MultiResolutionSTFTLoss",
     "StemFXNet",
     "default_checkpoint_path",
+    "default_scnet_path",
     "__version__",
 ]
 
@@ -54,12 +59,12 @@ def load(
             HuggingFace Hub on first call (cached afterwards).
         device: Torch device string (``"cuda"``, ``"cuda:0"``, ``"cpu"``, …).
             Defaults to ``"cuda"`` if available else ``"cpu"``.
-        scnet_model: Path to the SCNet checkpoint (only required when calling
-            ``model.embed(<wav path>)`` or ``model.transfer_audio(...)`` with
-            non-pre-separated mixture audio).
-        scnet_config: Path to the SCNet YAML config (paired with ``scnet_model``).
-        scnet_dir: Override the path to the Music-Source-Separation-Training
-            source tree (defaults to ``third_party/Music-Source-Separation-Training``).
+        scnet_model: Override the SCNet separator checkpoint. Optional — when
+            omitted, the upstream checkpoint is downloaded and cached on first
+            use, so ``model.embed(<wav path>)`` works out of the box.
+        scnet_config: Override the SCNet YAML config. Defaults to the config
+            bundled with StemFX, which matches the default checkpoint.
+        scnet_dir: Deprecated and ignored; the SCNet source is now vendored.
 
     Returns:
         :class:`StemFX` ready for inference.
@@ -99,12 +104,10 @@ def load(
 
     api = StemFX(net=net, tokenizer=tokenizer, device=dev, separator=None)
 
-    if scnet_model and scnet_config:
+    if scnet_model or scnet_config:
         api._scnet_paths = {
             "model": scnet_model,
             "config": scnet_config,
         }
-        if scnet_dir:
-            api._scnet_paths["scnet_dir"] = scnet_dir
 
     return api

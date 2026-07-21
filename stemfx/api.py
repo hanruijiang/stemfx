@@ -227,20 +227,21 @@ class StemFX:
         return {k: _ensure_segment(v) for k, v in sep_stems.items()}
 
     def _get_separator(self):
+        """Lazily build the SCNet separator.
+
+        With no explicit paths, the upstream SCNet checkpoint is downloaded and
+        cached on first use (~214 MB) so that ``embed("mix.wav")`` works from a
+        plain ``pip install stemfx``.
+        """
         if self._separator is not None:
             return self._separator
-        if self._scnet_paths is None:
-            raise RuntimeError(
-                "No SCNet separator configured. Either pass stems dicts to "
-                "embed(), or call stemfx.load(scnet_model=..., scnet_config=...) "
-                "to enable on-the-fly separation."
-            )
+
         from stemfx.separator import SCNetSeparator
+        paths = self._scnet_paths or {}
         self._separator = SCNetSeparator(
-            model_path=self._scnet_paths["model"],
-            config_path=self._scnet_paths["config"],
+            model_path=paths.get("model"),
+            config_path=paths.get("config"),
             device=str(self._device),
-            scnet_dir=self._scnet_paths.get("scnet_dir"),
         )
         return self._separator
 
@@ -300,7 +301,12 @@ class StemFX:
 #  Helpers
 # --------------------------------------------------------------------------- #
 def _load_wav(path: Path) -> torch.Tensor:
-    audio, sr = torchaudio.load(str(path))
+    # soundfile rather than torchaudio.load: torchaudio >= 2.9 delegates
+    # decoding to torchcodec, which is not a dependency of StemFX.
+    import soundfile as sf
+
+    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    audio = torch.from_numpy(data.T.copy())          # (frames, ch) -> (ch, frames)
     if sr != SAMPLE_RATE:
         audio = torchaudio.functional.resample(audio, sr, SAMPLE_RATE)
     if audio.shape[0] == 1:

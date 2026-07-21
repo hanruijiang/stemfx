@@ -45,13 +45,10 @@ For training and evaluation:
 pip install "stemfx[training,evaluation]"
 ```
 
-For source separation of arbitrary mixtures, fetch the SCNet submodule:
-
-```bash
-git clone https://github.com/barry-mir/stemfx.git
-cd stemfx
-git submodule update --init third_party/Music-Source-Separation-Training
-```
+Separating arbitrary mixtures needs no extra setup. The SCNet source is
+bundled, and its pretrained weights (~214 MB) are downloaded from the
+upstream project's release on first use and cached under
+`~/.cache/stemfx` (override with `STEMFX_CACHE_DIR`).
 
 ---
 
@@ -59,24 +56,26 @@ git submodule update --init third_party/Music-Source-Separation-Training
 
 ```python
 import stemfx
-import torchaudio
+import soundfile as sf
+import torch
 
 model = stemfx.load()                          # downloads the paper checkpoint from HF Hub
 
-# 1) Embedding (works on a stems dict OR a mixture path)
-stems = {
-    "vocals": torchaudio.load("vocals.wav")[0],
-    "bass":   torchaudio.load("bass.wav")[0],
-    "drums":  torchaudio.load("drums.wav")[0],
-    "other":  torchaudio.load("other.wav")[0],
-}
-emb = model.embed(stems)                       # → (512,) L2-normalized
+# 1a) Embedding a mixture — separated internally with SCNet.
+#     The separator checkpoint is fetched and cached on first use.
+emb_a = model.embed("song_a.wav")              # → (512,) L2-normalized
+emb_b = model.embed("song_b.wav")
 
-# Pass an SCNet checkpoint and StemFX will separate mixtures internally:
+# 1b) Or pass pre-separated stems directly (skips the separator entirely).
+stems = {
+    name: torch.from_numpy(sf.read(f"{name}.wav", dtype="float32", always_2d=True)[0].T)
+    for name in ("vocals", "bass", "drums", "other")
+}
+emb = model.embed(stems)
+
+# To use your own separator checkpoint instead of the default:
 model = stemfx.load(scnet_model="path/to/scnet.ckpt",
                     scnet_config="path/to/scnet.yaml")
-emb_a = model.embed("song_a.wav")              # mixture path → auto-separated
-emb_b = model.embed("song_b.wav")
 
 # 2) Predicting an FX chain from a pair of embeddings (multiafx-format)
 chain = model.transfer(emb_a, emb_b)
@@ -186,8 +185,10 @@ stemfx/                       # installed Python package
     model.py                  # StemFX nn.Module (encoder + generator)
     tokenizer.py              # FX-chain tokenization (multiafx vocabulary)
     losses.py                 # FXChainLoss, MultiResolutionSTFTLoss
-    separator.py              # SCNetSeparator (lazy SCNet submodule load)
-    weights.py                # HuggingFace Hub checkpoint resolution
+    separator.py              # SCNetSeparator (bundled SCNet)
+    _scnet_infer.py           # chunked overlap-add separation
+    weights.py                # checkpoint resolution + download
+    third_party/              # vendored SCNet source (MIT, see NOTICE)
     mixing_features.py        # FiLM feature extractor (44.1 kHz)
     normalization.py          # multiafx parameter ranges
 
@@ -202,7 +203,6 @@ evaluate/                     # evaluation scripts
     style_transfer.py         # free + forced MRSTFT
 train.py                      # config-driven training entry point
 tests/                        # pytest smoke tests
-third_party/Music-Source-Separation-Training/   # SCNet (git submodule)
 ```
 
 ---

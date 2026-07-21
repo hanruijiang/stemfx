@@ -2,44 +2,27 @@
 
 Splits a stereo mixture into 4 stems: vocals, bass, drums, other.
 
-The SCNet model and its loading utilities live in
-``third_party/Music-Source-Separation-Training`` (a git submodule).
-This module is added to ``sys.path`` lazily when ``SCNetSeparator`` is constructed.
+The SCNet model source is vendored under ``stemfx/third_party/scnet`` (MIT,
+see ``third_party/NOTICE``). The pretrained weights are not redistributed —
+they are downloaded from the upstream project's GitHub release on first use
+and cached locally.
 """
 
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
 from typing import Dict, Optional
 
 import numpy as np
 import torch
 
-
-def _ensure_scnet_path(scnet_dir: Optional[str] = None) -> str:
-    """Locate the Music-Source-Separation-Training source tree.
-
-    Resolution order:
-    1. Explicit ``scnet_dir`` argument.
-    2. ``STEMFX_SCNET_DIR`` environment variable.
-    3. ``third_party/Music-Source-Separation-Training`` next to this package.
-    """
-    if scnet_dir is None:
-        scnet_dir = os.environ.get("STEMFX_SCNET_DIR")
-    if scnet_dir is None:
-        repo_root = Path(__file__).resolve().parent.parent
-        scnet_dir = str(repo_root / "third_party" / "Music-Source-Separation-Training")
-    if not os.path.isdir(scnet_dir):
-        raise FileNotFoundError(
-            f"SCNet source not found at {scnet_dir!r}. "
-            "Initialize the third_party submodule "
-            "(`git submodule update --init`) or set STEMFX_SCNET_DIR."
-        )
-    if scnet_dir not in sys.path:
-        sys.path.insert(0, scnet_dir)
-    return scnet_dir
+from stemfx._scnet_infer import (
+    Config,
+    demix,
+    denormalize_audio,
+    load_config,
+    normalize_audio,
+)
+from stemfx.weights import default_scnet_config_path, default_scnet_path
 
 
 class SCNetSeparator:
@@ -49,28 +32,43 @@ class SCNetSeparator:
 
     def __init__(
         self,
-        model_path: str,
-        config_path: str,
+        model_path: Optional[str] = None,
+        config_path: Optional[str] = None,
         device: str = "cuda",
-        scnet_dir: Optional[str] = None,
+        scnet_dir: Optional[str] = None,   # accepted for backwards compatibility
     ):
-        _ensure_scnet_path(scnet_dir)
+        """Build a separator.
 
-        from utils.settings import get_model_from_config
-        from utils.model_utils import load_start_checkpoint
+        Args:
+            model_path: SCNet ``.ckpt``. If ``None``, the upstream checkpoint is
+                downloaded and cached (~214 MB on first use).
+            config_path: SCNet YAML config. Defaults to the bundled config that
+                matches the default checkpoint.
+            device: Torch device string.
+            scnet_dir: Ignored. Retained so existing call sites keep working now
+                that the model source is vendored.
+        """
+        from stemfx.third_party.scnet import SCNet
 
-        model, config = get_model_from_config("scnet_masked", config_path)
-        checkpoint = torch.load(model_path, weights_only=False, map_location="cpu")
+        if model_path is None:
+            model_path = default_scnet_path()
+        if config_path is None:
+            config_path = default_scnet_config_path()
 
-        class _Args:
-            model_type = "scnet_masked"
-            start_check_point = model_path
-            lora_checkpoint_loralib = None
+        config = load_config(config_path)
+        model = SCNet(**config.model)
 
-        load_start_checkpoint(_Args(), model, checkpoint, type_="inference")
+        state = torch.load(model_path, map_location="cpu", weights_only=False)
+        # Upstream checkpoints are sometimes wrapped in a training envelope.
+        if isinstance(state, dict):
+            for key in ("state_dict", "state", "model_state_dict"):
+                if key in state and isinstance(state[key], dict):
+                    state = state[key]
+                    break
+        model.load_state_dict(state)
 
         self.model = model.to(device).eval()
-        self.config = config
+        self.config: Config = config
         self.device = device
         self.sample_rate = config.audio.get("sample_rate", 44100)
 
@@ -84,9 +82,6 @@ class SCNetSeparator:
         Returns:
             ``{stem_name: torch.FloatTensor (2, T)}``
         """
-        from utils.model_utils import demix
-        from utils.audio_utils import normalize_audio, denormalize_audio
-
         if isinstance(audio, torch.Tensor):
             audio_np = audio.detach().cpu().numpy()
         else:
@@ -98,14 +93,7 @@ class SCNetSeparator:
         if self.config.inference.get("normalize", False):
             audio_np, norm_params = normalize_audio(audio_np)
 
-        waveforms = demix(
-            self.config,
-            self.model,
-            audio_np,
-            self.device,
-            model_type="scnet_masked",
-            pbar=False,
-        )
+        waveforms = demix(self.config, self.model, audio_np, self.device)
 
         if norm_params is not None:
             for stem in waveforms:
