@@ -35,53 +35,55 @@ pip install .
 ```
 
 Python 3.10+ is required. The StemFX checkpoint is downloaded from the
-Hugging Face Hub on first use. For mixed audio, the bundled SCNet separator
-downloads its pretrained checkpoint (~214 MB) on first use and caches it
-under `~/.cache/stemfx` (override with `STEMFX_CACHE_DIR`).
-Pre-separated stems bypass SCNet. Install the SoX executable for rendering
-SoX-based effects (for example, `sudo apt install sox` on Debian/Ubuntu or
-`brew install sox` on macOS). Keep the multiafx registry version compatible
-with the checkpoint: changing effect names or parameter ranges can change
-its token vocabulary and decoding.
+Hugging Face Hub on first use. Checkpoints must support PyTorch weights-only
+loading. Provide four pre-separated stems sampled at 44.1 kHz; this package
+does not separate mixtures, read audio files, or resample audio.
+Install the SoX executable for rendering SoX-based effects (for example,
+`sudo apt install sox` on Debian/Ubuntu or `brew install sox` on macOS).
+Keep the multiafx registry version compatible with the checkpoint: changing
+effect names or parameter ranges can change its token vocabulary and decoding.
 
 ## Inference
 
+Pass dictionaries of audio tensors, one per song. For WAV files, install the
+optional audio I/O tool separately (`pip install soundfile`) and load the
+stems in your own application:
+
 ```python
+from pathlib import Path
+
 import soundfile as sf
 import torch
 import stemfx
 
+def read_stems(directory):
+    stems = {}
+    for name in ("vocals", "bass", "drums", "other"):
+        audio, sr = sf.read(
+            Path(directory) / f"{name}.wav", dtype="float32", always_2d=True
+        )
+        if sr != 44100:
+            raise ValueError("Stems must be sampled at 44.1 kHz")
+        stems[name] = torch.from_numpy(audio.T.copy())
+    return stems
+
 model = stemfx.load()  # CUDA if available, otherwise CPU
+# model = stemfx.load(checkpoint="best_checkpoint.pt", device="cpu")
+stems_a = read_stems("song_a_stems")
+stems_b = read_stems("song_b_stems")
 
-# Mixing-style embeddings (512 dimensions, L2-normalized).
-emb_a = model.embed("song_a.wav")
-emb_b = model.embed("song_b.wav")
-
-# Predict a per-stem multiafx FX chain.
+emb_a = model.embed(stems_a)
+emb_b = model.embed(stems_b)
 chain = model.transfer(emb_a, emb_b)
 
-# Predict and render the FX chain.
-result = model.transfer_audio("song_a.wav", "song_b.wav")
+result = model.transfer_audio(stems_a, stems_b)
 print(result.pretty())
 sf.write("transferred.wav", result.mix.detach().cpu().numpy().T,
          result.sample_rate)
-
-# Or supply pre-separated stems at 44.1 kHz, in (channels, samples) format.
-stems = {}
-for name in ("vocals", "bass", "drums", "other"):
-    audio, sr = sf.read(f"{name}.wav", dtype="float32", always_2d=True)
-    if sr != 44100:
-        raise ValueError("Stems must be sampled at 44.1 kHz")
-    stems[name] = torch.from_numpy(audio.T.copy())
-embedding = model.embed(stems)
-
-# Optional: use your own compatible checkpoints.
-# model = stemfx.load(checkpoint="best_checkpoint.pt", device="cpu",
-#                     scnet_model="scnet.ckpt", scnet_config="scnet.yaml")
 ```
 
 The inference wrapper crops or pads each stem to 10 seconds at 44.1 kHz.
-`embed()` accepts a single source or a non-empty sequence of sources.
+`embed()` accepts a single stems dictionary or a non-empty sequence of dictionaries.
 FX prediction uses greedy decoding with quantized parameter tokens.
 The optional `max_length` counts generated tokens after BOS and defaults to
 at most 512, bounded by the checkpoint's positional encoding capacity.
@@ -109,7 +111,7 @@ STEMFX_TEST_CKPT=/path/to/best_checkpoint.pt pytest
 - `stemfx/api.py`, `stemfx/__init__.py`: public inference API and model loading.
 - `stemfx/model.py`, `encoder.py`, `generator.py`: model architecture and generation.
 - `stemfx/mixing_features.py`, `tokenizer.py`, `normalization.py`: feature extraction and FX decoding.
-- `stemfx/separator.py`, `_scnet_infer.py`, `weights.py`, `third_party/`: source separation and checkpoint management.
+- `stemfx/weights.py`: pretrained StemFX checkpoint management.
 - `tests/`: inference smoke tests.
 
 ## Citation

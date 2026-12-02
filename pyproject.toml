@@ -24,8 +24,6 @@ dependencies = [
     "torch>=2.0",
     "torchaudio>=2.0",
     "numpy>=1.24,<2.0",
-    "pyyaml>=6.0",
-    "soundfile>=0.12",
     "pyloudnorm>=0.1.1",
     "huggingface_hub>=0.20",
     "multiafx>=0.1.0",
@@ -43,10 +41,6 @@ Upstream = "https://github.com/barry-mir/stemfx"
 
 [tool.setuptools.packages.find]
 include = ["stemfx*"]
-
-[tool.setuptools.package-data]
-"stemfx.third_party" = ["NOTICE", "LICENSE.msst"]
-"stemfx.third_party.configs" = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

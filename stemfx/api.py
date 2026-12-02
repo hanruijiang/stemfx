@@ -3,7 +3,7 @@
 Two user-facing operations:
 
 * :py:meth:`StemFX.embed` — produce an L2-normalized 512-d mixing-style
-  embedding from a mixture wav (auto-separated) or a stems dict.
+  embedding from a pre-separated stems dict.
 * :py:meth:`StemFX.transfer` / :py:meth:`StemFX.transfer_audio` —
   predict a per-stem FX chain (multiafx-format) from a pair of embeddings,
   optionally rendering audio with the predicted chain.
@@ -13,15 +13,12 @@ Both run the default StemFX paper checkpoint loaded via :py:func:`load`.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Union
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-import torchaudio
 
 from stemfx.model import StemFX as _StemFXNet
 from stemfx.tokenizer import FXChainTokenizer
@@ -32,8 +29,8 @@ SEGMENT_SECONDS = 10.0
 SEGMENT_SAMPLES = int(SAMPLE_RATE * SEGMENT_SECONDS)
 STEM_NAMES = ("vocals", "bass", "drums", "other")
 
-# Type alias: anything we can embed.
-EmbedSource = Union[str, os.PathLike, Dict[str, torch.Tensor]]
+# Pre-separated stems at 44.1 kHz, in channels-first layout.
+StemDict = Dict[str, torch.Tensor]
 
 
 # --------------------------------------------------------------------------- #
@@ -86,36 +83,32 @@ class StemFX:
         net: _StemFXNet,
         tokenizer: FXChainTokenizer,
         device: torch.device,
-        separator=None,                # lazy: only built if a mixture path is embedded
     ):
         self._net = net.eval()
         self._tokenizer = tokenizer
         self._device = device
-        self._separator = separator
-        self._scnet_paths: Optional[Dict[str, str]] = None  # set by load()
 
     # ------------------------------------------------------------------ embed
-    def embed(self, source: EmbedSource | Sequence[EmbedSource]) -> torch.Tensor:
+    def embed(self, source: StemDict | Sequence[StemDict]) -> torch.Tensor:
         """Compute the L2-normalized mixing-style embedding.
 
         Args:
             source: One of
-              - path to a mixture wav (str / Path) — separated internally;
               - dict with keys ``vocals``, ``bass``, ``drums``, ``other``
                 (each a (2, T) float32 tensor at 44.1 kHz);
-              - a sequence of the above for batched embedding.
+              - a non-empty sequence of such dictionaries for batched embedding.
 
         Returns:
             ``torch.Tensor`` of shape ``(D,)`` for a single source, or
             ``(B, D)`` for a sequence.
         """
-        single = isinstance(source, (str, os.PathLike, dict))
+        single = isinstance(source, dict)
         if single:
             items = [source]
-        elif isinstance(source, Sequence):
+        elif isinstance(source, Sequence) and not isinstance(source, (str, bytes, bytearray)):
             items = list(source)
         else:
-            raise TypeError("Unsupported embedding source")
+            raise TypeError("Expected pre-separated stems or a sequence of stems dictionaries")
         if not items:
             raise ValueError("Embedding batch cannot be empty")
 
@@ -155,9 +148,14 @@ class StemFX:
             orig_emb = orig_emb.unsqueeze(0)
         if target_emb.dim() == 1:
             target_emb = target_emb.unsqueeze(0)
-        assert orig_emb.shape == target_emb.shape, "embedding shapes must match"
+        if orig_emb.ndim != 2 or target_emb.ndim != 2:
+            raise ValueError("embeddings must have shape (D,) or (1, D)")
+        if orig_emb.shape != target_emb.shape:
+            raise ValueError("embedding shapes must match")
         if orig_emb.shape[0] != 1:
             raise NotImplementedError("transfer() currently supports batch size 1")
+        if orig_emb.shape[1] != self._net.encoder_dim:
+            raise ValueError(f"expected embedding dimension {self._net.encoder_dim}")
 
         return self._predict_chain(
             orig_emb.to(self._device),
@@ -168,8 +166,8 @@ class StemFX:
     # ----------------------------------------------------------- transfer_audio
     def transfer_audio(
         self,
-        orig: EmbedSource,
-        target: EmbedSource,
+        orig: StemDict,
+        target: StemDict,
         *,
         normalize_loudness: bool = True,
         target_lufs: float = -23.0,
@@ -177,8 +175,7 @@ class StemFX:
     ) -> TransferResult:
         """End-to-end: embed both inputs, predict chain, render audio.
 
-        The chain is applied to the **original** stems (separated internally
-        from a mixture path if needed). When ``normalize_loudness`` is true
+        The chain is applied to the **original** pre-separated stems. When ``normalize_loudness`` is true
         each output stem and the downmix are normalized to ``target_lufs``.
         """
         orig_stems = self._to_stems(orig)
@@ -207,48 +204,25 @@ class StemFX:
             processed = {k: _loudness_normalize(v, target_lufs) for k, v in processed.items()}
 
         mix = sum(processed.values())
+        if normalize_loudness:
+            mix = _loudness_normalize(mix, target_lufs)
         peak = mix.abs().max()
         if peak > 0.95:
             mix = mix * (0.95 / peak)
-        if normalize_loudness:
-            mix = _loudness_normalize(mix, target_lufs)
 
         return TransferResult(audio=processed, chain=chain, mix=mix, sample_rate=SAMPLE_RATE)
 
     # ============================================================= internals
-    def _to_stems(self, source: EmbedSource) -> Dict[str, torch.Tensor]:
-        """Resolve a source to a stems dict cropped to 10 s @ 44.1 kHz."""
-        if isinstance(source, dict):
-            stems = {}
-            for k in STEM_NAMES:
-                if k not in source:
-                    raise KeyError(f"stems dict missing required key {k!r}")
-                stems[k] = _ensure_segment(source[k])
-            return stems
-
-        path = Path(source)
-        audio = _load_wav(path)
-        sep_stems = self._get_separator().separate(audio)
-        return {k: _ensure_segment(v) for k, v in sep_stems.items()}
-
-    def _get_separator(self):
-        """Lazily build the SCNet separator.
-
-        With no explicit paths, the upstream SCNet checkpoint is downloaded and
-        cached on first use (~214 MB) so that ``embed("mix.wav")`` works from a
-        plain ``pip install stemfx``.
-        """
-        if self._separator is not None:
-            return self._separator
-
-        from stemfx.separator import SCNetSeparator
-        paths = self._scnet_paths or {}
-        self._separator = SCNetSeparator(
-            model_path=paths.get("model"),
-            config_path=paths.get("config"),
-            device=str(self._device),
-        )
-        return self._separator
+    def _to_stems(self, source: StemDict) -> StemDict:
+        """Validate and prepare four pre-separated stems at 44.1 kHz."""
+        if not isinstance(source, dict):
+            raise TypeError("Expected a dictionary of pre-separated stems")
+        stems = {}
+        for name in STEM_NAMES:
+            if name not in source:
+                raise KeyError(f"stems dict missing required key {name!r}")
+            stems[name] = _ensure_segment(source[name])
+        return stems
 
     @torch.no_grad()
     def _predict_chain(
@@ -263,14 +237,7 @@ class StemFX:
             bos_token_idx=self._tokenizer.bos_token_idx,
             eos_token_idx=self._tokenizer.eos_token_idx,
         )
-        values = [
-            (token - self._tokenizer.value_token_start)
-            / (self._tokenizer.NUM_VALUE_BINS - 1)
-            if self._tokenizer.is_value_token(token) else 0.0
-            for token in tokens
-        ]
-
-        meta = self._tokenizer.decode_fx_chain(tokens, values)
+        meta = self._tokenizer.decode_fx_chain(tokens)
         out: Dict[str, List[Dict]] = {s: [] for s in STEM_NAMES}
         for stem, data in (meta.get("stems") or {}).items():
             if stem in out:
@@ -281,31 +248,23 @@ class StemFX:
 # --------------------------------------------------------------------------- #
 #  Helpers
 # --------------------------------------------------------------------------- #
-def _load_wav(path: Path) -> torch.Tensor:
-    # soundfile rather than torchaudio.load: torchaudio >= 2.9 delegates
-    # decoding to torchcodec, which is not a dependency of StemFX.
-    import soundfile as sf
-
-    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
-    audio = torch.from_numpy(data.T.copy())          # (frames, ch) -> (ch, frames)
-    if sr != SAMPLE_RATE:
-        audio = torchaudio.functional.resample(audio, sr, SAMPLE_RATE)
-    if audio.shape[0] == 1:
-        audio = audio.repeat(2, 1)
-    elif audio.shape[0] > 2:
-        audio = audio[:2]
-    return audio.float()
-
-
 def _ensure_segment(audio: torch.Tensor) -> torch.Tensor:
     """Crop/pad to exactly 10 s, ensure stereo float32."""
+    if not isinstance(audio, torch.Tensor):
+        raise TypeError("Each stem must be a torch.Tensor")
+    if audio.ndim not in (1, 2) or audio.numel() == 0:
+        raise ValueError("Each stem must be non-empty with shape (T,) or (C, T)")
+    if audio.is_complex():
+        raise ValueError("Stem audio must be real-valued")
+    audio = audio.detach().to(dtype=torch.float32)
+    if not torch.isfinite(audio).all():
+        raise ValueError("Stem audio must contain only finite values")
     if audio.dim() == 1:
         audio = audio.unsqueeze(0).repeat(2, 1)
     if audio.shape[0] == 1:
         audio = audio.repeat(2, 1)
     elif audio.shape[0] > 2:
         audio = audio[:2]
-    audio = audio.float()
     T = audio.shape[1]
     if T >= SEGMENT_SAMPLES:
         return audio[:, :SEGMENT_SAMPLES]

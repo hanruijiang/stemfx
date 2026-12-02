@@ -117,13 +117,12 @@ class FXChainTokenizer:
         """Check if token index is a VALUE token."""
         return self.value_token_start <= token_idx <= self.value_token_end
 
-    def decode_fx_chain(self, tokens: List[int], values: List[float]) -> Dict:
+    def decode_fx_chain(self, tokens: List[int]) -> Dict:
         """
         Decode token sequence back to multilib FX metadata structure.
 
         Args:
             tokens: List of token indices
-            values: List of normalized continuous values (for VALUE tokens)
 
         Returns:
             fx_metadata: Reconstructed FX metadata dict
@@ -195,7 +194,7 @@ class FXChainTokenizer:
                 param_name = current_param_key[len(current_fx_type) + 1:]
 
                 if self.is_value_token(token_idx):
-                    normalized = values[i]
+                    normalized = (token_idx - self.value_token_start) / (self.NUM_VALUE_BINS - 1)
                     param_value = denormalize_param(normalized, param_name, current_fx_type)
                     current_fx['params'][param_name] = param_value
 

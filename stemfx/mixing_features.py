@@ -5,7 +5,6 @@ Mixing feature extraction for inference.
 import logging
 
 import torch
-import torch.nn.functional as F
 import torchaudio
 
 
@@ -19,9 +18,9 @@ class MixingFeatureExtractor:
     def __init__(
         self,
         sample_rate=44100,
-        n_fft=1024,
-        hop_length=256,
-        n_mels=128,
+        n_fft=2048,
+        hop_length=512,
+        n_mels=80,
     ):
         """
         Args:
@@ -30,9 +29,6 @@ class MixingFeatureExtractor:
             hop_length: Hop length for STFT
             n_mels: Number of mel bands
         """
-        self.sr = sample_rate
-        self.n_fft = n_fft
-        self.hop_length = hop_length
         self.n_mels = n_mels
 
         # Mel spectrogram transform

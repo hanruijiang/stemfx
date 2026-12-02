@@ -33,8 +33,7 @@ def test_decode_fx_chain():
         t.sep_token_idx,
         t.eos_token_idx,
     ]
-    values = [0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0]
-    decoded = t.decode_fx_chain(tokens, values)
+    decoded = t.decode_fx_chain(tokens)
     effect = decoded["stems"]["vocals"]["fx_chain"][0]
     lo, hi = get_param_range("gain_db", "sox_gain")
     assert effect["effect"] == "sox_gain"

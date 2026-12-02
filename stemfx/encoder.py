@@ -24,7 +24,7 @@ class MelSpectrogramPreprocessor(nn.Module):
     Output: 8-channel mel spectrogram (B, 8, n_mels, time_frames)
     """
 
-    def __init__(self, sample_rate=44100, n_fft=1024, hop_length=256, n_mels=128, channels=8):
+    def __init__(self, sample_rate=44100, n_fft=2048, hop_length=512, n_mels=80, channels=8):
         super().__init__()
         self.sample_rate = sample_rate
         self.n_fft = n_fft
@@ -56,7 +56,7 @@ class MelSpectrogramPreprocessor(nn.Module):
         """
         mel_specs = []
 
-        stem_names = list(stems_dict.keys()) if 'mixture' in stems_dict else ['vocals', 'bass', 'drums', 'other']
+        stem_names = ('vocals', 'bass', 'drums', 'other')
         for stem_name in stem_names:
             stem_audio = stems_dict[stem_name]  # (B, 2, T)
 
@@ -255,7 +255,6 @@ class AxialTransformerBlock(nn.Module):
         self.time_rope = RotaryPositionEmbedding(self.head_dim)
         self.freq_rope = RotaryPositionEmbedding(self.head_dim)
 
-        # FiLM layer applied after freq-axis attention
 
     def _attention(self, x, q_proj, k_proj, v_proj, out_proj, attn_dropout, rope):
         """
@@ -493,15 +492,15 @@ class BandSplitEncoder(nn.Module):
     def __init__(
         self,
         sample_rate=44100,
-        n_fft=1024,
-        hop_length=256,
-        n_mels=128,
+        n_fft=2048,
+        hop_length=512,
+        n_mels=80,
         split_size=20,
         overlap=10,
         channels=8,
         embed_dim=512,
         cnn_out_channels=64,
-        backbone='roformer'
+        backbone='cnn'
     ):
         super().__init__()
         self.sample_rate = sample_rate
@@ -512,6 +511,8 @@ class BandSplitEncoder(nn.Module):
         self.overlap = overlap
         self.channels = channels
         self.cnn_out_channels = cnn_out_channels
+        if backbone not in ("cnn", "roformer"):
+            raise ValueError(f"Unsupported encoder backbone: {backbone!r}")
         self.backbone = backbone
 
         D = self._D
@@ -540,13 +541,10 @@ class BandSplitEncoder(nn.Module):
                 for _ in range(self.n_subbands)
             ])
 
-            # Calculate total feature dim from dummy forward
-            dummy_audio_length = int(10.0 * sample_rate)
-            dummy_time_frames = (dummy_audio_length // hop_length) + 1
-            with torch.no_grad():
-                dummy_input = torch.zeros(1, channels, split_size, dummy_time_frames)
-                dummy_output = self.subnet_cnns[0](dummy_input)
-                self.freq_dim = dummy_output.shape[2]
+            # Both convolutions preserve frequency size; the two pools reduce it.
+            self.freq_dim = split_size // max(1, split_size // 10) // 4
+            if self.freq_dim < 1:
+                raise ValueError("split_size is too small for CNN pooling")
 
             total_channels = cnn_out_channels * self.n_subbands * self.freq_dim
         else:
@@ -568,13 +566,6 @@ class BandSplitEncoder(nn.Module):
             ])
 
             total_channels = self.n_subbands * D
-
-            # Compute T from dummy forward pass
-            dummy_audio_length = int(10.0 * sample_rate)
-            dummy_time_frames = (dummy_audio_length // hop_length) + 1
-            with torch.no_grad():
-                dummy_input = torch.zeros(1, channels, split_size, dummy_time_frames)
-                dummy_out = self.band_projection(dummy_input)
 
         # Attention pooling layer
         self.attention_pooling = AttentionPooling(
@@ -606,7 +597,7 @@ class BandSplitEncoder(nn.Module):
         if self.backbone == 'cnn':
             return self._forward_cnn(x, B, film_params)
         else:
-            return self._forward_roformer(x, B, film_params)
+            return self._forward_roformer(x, film_params)
 
     def _forward_cnn(self, x, B, film_params):
         """CNN backbone forward pass (v1 architecture)."""
@@ -658,9 +649,8 @@ class BandSplitEncoder(nn.Module):
 
         return embedding
 
-    def _forward_roformer(self, x, B, film_params):
+    def _forward_roformer(self, x, film_params):
         """Roformer backbone forward pass (v2 architecture)."""
-        D = self._D
 
         # Extract per-band features using shared projection
         band_features = []
@@ -716,10 +706,12 @@ class MixingFeatureEncoder(nn.Module):
     _D = 192
     _N_BLOCKS = 4
 
-    def __init__(self, feature_dim, n_subbands, hidden_dim=256, backbone='roformer', cnn_out_channels=64):
+    def __init__(self, feature_dim, n_subbands, hidden_dim=256, backbone='cnn', cnn_out_channels=64):
         super().__init__()
         self.feature_dim = feature_dim
         self.n_subbands = n_subbands
+        if backbone not in ("cnn", "roformer"):
+            raise ValueError(f"Unsupported encoder backbone: {backbone!r}")
         self.backbone = backbone
 
         D = self._D
@@ -796,16 +788,16 @@ class BSFiLMEncoder(nn.Module):
     def __init__(
         self,
         sample_rate=44100,
-        n_fft=1024,
-        hop_length=256,
-        n_mels=128,
+        n_fft=2048,
+        hop_length=512,
+        n_mels=80,
         split_size=20,
         overlap=10,
         channels=8,
         embed_dim=512,
-        feature_dim=256,
+        feature_dim=64,
         use_film=True,
-        backbone='roformer'
+        backbone='cnn'
     ):
         super().__init__()
         self.use_film = use_film
