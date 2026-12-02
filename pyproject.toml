@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stemfx"
 version = "0.2.0"
-description = "Mixing style representation learning via autoregressive FX chain prediction"
+description = "Pretrained mixing-style inference and FX chain prediction"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -24,7 +24,6 @@ dependencies = [
     "torch>=2.0",
     "torchaudio>=2.0",
     "numpy>=1.24,<2.0",
-    "scipy>=1.10",
     "pyyaml>=6.0",
     "soundfile>=0.12",
     "pyloudnorm>=0.1.1",
@@ -35,28 +34,15 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
-    "pytest-cov",
 ]
-training = [
-    "tensorboard",
-    "matplotlib",
-    "tqdm",
-    "librosa",
-]
-evaluation = [
-    "matplotlib",
-    "tqdm",
-    "faiss-cpu",
-]
-
 [project.urls]
-Homepage = "https://github.com/barry-mir/stemfx"
-Documentation = "https://github.com/barry-mir/stemfx/blob/main/docs"
-Issues = "https://github.com/barry-mir/stemfx/issues"
+Homepage = "https://github.com/hanruijiang/stemfx"
+Documentation = "https://github.com/hanruijiang/stemfx#readme"
+Issues = "https://github.com/hanruijiang/stemfx/issues"
+Upstream = "https://github.com/barry-mir/stemfx"
 
 [tool.setuptools.packages.find]
 include = ["stemfx*"]
-exclude = ["tests*", "data*", "pipeline*", "evaluate*", "docs*"]
 
 [tool.setuptools.package-data]
 "stemfx.third_party" = ["NOTICE", "LICENSE.msst"]

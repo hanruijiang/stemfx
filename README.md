@@ -2,7 +2,7 @@
 
 **Yuan-Chiao Cheng, Jui-Te Wu, Brian Chen, Yen-Tung Yeh, Yu-Hua Chen, Yi-Hsuan Yang**
 
-The official implementation of the ISMIR 2026 paper *"StemFX: Learning
+Inference-only adaptation of the implementation of the ISMIR 2026 paper *"StemFX: Learning
 Mixing Style Representations via Autoregressive FX Chain Prediction on
 Source-Separated Stems"*.
 
@@ -10,7 +10,6 @@ Source-Separated Stems"*.
 [**Demo**](https://barry-mir.github.io/stemfx-demo/) &nbsp;|&nbsp;
 [**Weights**](https://huggingface.co/barry-mir/stemfx-bsfilm)
 
-[![PyPI](https://img.shields.io/pypi/v/stemfx)](https://pypi.org/project/stemfx/)
 [![arXiv](https://img.shields.io/badge/arXiv-2607.15634-b31b1b)](https://arxiv.org/abs/2607.15634)
 [![Code License: MIT](https://img.shields.io/badge/code%20license-MIT-blue)](https://github.com/barry-mir/stemfx/blob/main/LICENSE)
 [![Paper License: CC BY 4.0](https://img.shields.io/badge/paper%20license-CC%20BY%204.0-lightgrey)](https://creativecommons.org/licenses/by/4.0/)
@@ -26,186 +25,84 @@ StemFX is a paired encoder–decoder for music mixing:
   format. The chain can be applied to the original stems to render a new
   mix in the target style.
 
-The two are trained jointly on a Sep-Aug Pipeline: source-separated FMA
-stems are randomly remixed across songs and processed through random
-multilib FX chains; the model learns to recover the chain that explains
-the observed difference.
-
----
+This inference-only repository supports mixing-style embeddings, FX-chain
+prediction, and audio rendering with the pretrained StemFX checkpoint.
 
 ## Install
 
 ```bash
-pip install stemfx
+pip install .
 ```
 
-For training and evaluation:
+Python 3.10+ is required. The StemFX checkpoint is downloaded from the
+Hugging Face Hub on first use. For mixed audio, the bundled SCNet separator
+downloads its pretrained checkpoint (~214 MB) on first use and caches it
+under `~/.cache/stemfx` (override with `STEMFX_CACHE_DIR`).
+Pre-separated stems bypass SCNet.
 
-```bash
-pip install "stemfx[training,evaluation]"
-```
-
-Separating arbitrary mixtures needs no extra setup. The SCNet source is
-bundled, and its pretrained weights (~214 MB) are downloaded from the
-upstream project's release on first use and cached under
-`~/.cache/stemfx` (override with `STEMFX_CACHE_DIR`).
-
----
-
-## Public API
+## Inference
 
 ```python
-import stemfx
 import soundfile as sf
 import torch
+import stemfx
 
-model = stemfx.load()                          # downloads the paper checkpoint from HF Hub
+model = stemfx.load()  # CUDA if available, otherwise CPU
 
-# 1a) Embedding a mixture — separated internally with SCNet.
-#     The separator checkpoint is fetched and cached on first use.
-emb_a = model.embed("song_a.wav")              # → (512,) L2-normalized
+# Mixing-style embeddings (512 dimensions, L2-normalized).
+emb_a = model.embed("song_a.wav")
 emb_b = model.embed("song_b.wav")
 
-# 1b) Or pass pre-separated stems directly (skips the separator entirely).
-stems = {
-    name: torch.from_numpy(sf.read(f"{name}.wav", dtype="float32", always_2d=True)[0].T)
-    for name in ("vocals", "bass", "drums", "other")
-}
-emb = model.embed(stems)
-
-# To use your own separator checkpoint instead of the default:
-model = stemfx.load(scnet_model="path/to/scnet.ckpt",
-                    scnet_config="path/to/scnet.yaml")
-
-# 2) Predicting an FX chain from a pair of embeddings (multiafx-format)
+# Predict a per-stem multiafx FX chain.
 chain = model.transfer(emb_a, emb_b)
-# chain == {"vocals": [{"effect": "...", "params": {...}}, ...],
-#          "bass": [...], "drums": [...], "other": [...]}
 
-# 3) End-to-end audio: render the chain on song_a's stems
+# Predict and render the FX chain.
 result = model.transfer_audio("song_a.wav", "song_b.wav")
-print(result.pretty())                         # human-readable chain summary
-torchaudio.save("transferred.wav", result.mix, result.sample_rate)
+print(result.pretty())
+sf.write("transferred.wav", result.mix.detach().cpu().numpy().T,
+         result.sample_rate)
+
+# Or supply pre-separated stems at 44.1 kHz, in (channels, samples) format.
+stems = {}
+for name in ("vocals", "bass", "drums", "other"):
+    audio, sr = sf.read(f"{name}.wav", dtype="float32", always_2d=True)
+    if sr != 44100:
+        raise ValueError("Stems must be sampled at 44.1 kHz")
+    stems[name] = torch.from_numpy(audio.T.copy())
+embedding = model.embed(stems)
+
+# Optional: use your own compatible checkpoints.
+# model = stemfx.load(checkpoint="best_checkpoint.pt", device="cpu",
+#                     scnet_model="scnet.ckpt", scnet_config="scnet.yaml")
 ```
 
-`TransferResult` exposes:
+The inference wrapper crops or pads each stem to 10 seconds at 44.1 kHz.
+`transfer_audio` renders that segment and returns a `TransferResult`:
 
-| field | type | description |
-|------|------|-------------|
-| `audio` | `dict[str, Tensor]` | per-stem rendered audio at 44.1 kHz |
-| `chain` | `dict[str, list[dict]]` | per-stem FX chain (multiafx format) |
-| `mix` | `Tensor` | (2, T) downmix of `audio` |
-| `sample_rate` | `int` | always 44100 |
-| `pretty()` | `str` | one-line-per-stem chain summary |
+| Field | Description |
+| --- | --- |
+| `audio` | Dict of per-stem rendered audio tensors |
+| `chain` | Per-stem FX chain in multiafx format |
+| `mix` | Stereo downmix tensor |
+| `sample_rate` | 44100 |
+| `pretty()` | Human-readable FX chain summary |
 
----
-
-## Reproducing the paper
-
-### 1 · Preprocess audio (separate into 4 stems)
+To run inference tests:
 
 ```bash
-python pipeline/preprocess_fma.py \
-    --input_dir /path/to/fma_full/ \
-    --output_dir /path/to/fma_separated/ \
-    --scnet_model third_party/Music-Source-Separation-Training/model_scnet_masked_ep_111_sdr_9.8286.ckpt \
-    --scnet_config third_party/Music-Source-Separation-Training/configs/config_musdb18_scnet_xl_ihf.yaml \
-    --device cuda:0
+pip install -e ".[dev]"
+pytest
+# Optional checkpoint-backed tests:
+STEMFX_TEST_CKPT=/path/to/best_checkpoint.pt pytest
 ```
 
-### 2 · Apply random multilib FX chains (Sep-Aug)
+## Repository layout
 
-```bash
-python pipeline/augment_stems.py \
-    --source /path/to/fma_separated/ \
-    --output /path/to/fma_separated_augmented/ \
-    --min_fx 1 --max_fx 10 \
-    --workers 32
-```
-
-### 3 · Compute per-stem LUFS and emit `valid_tracks.json`
-
-Required for cross-song stem mixing during training (`mix_stems: true`):
-
-```bash
-python pipeline/compute_stem_lufs.py \
-    --dataset_dir /path/to/fma_separated_augmented/ \
-    --threshold -50.0 \
-    --num_workers 32
-```
-
-### 4 · Train
-
-```bash
-python train.py \
-    --config configs/default.yaml \
-    data.original_path=/path/to/fma_separated \
-    data.augmented_path=/path/to/fma_separated_augmented \
-    train.checkpoint_dir=checkpoints/stemfx_main \
-    train.log_dir=logs/stemfx_main \
-    train.device=cuda:0
-```
-
-CLI dotted overrides take precedence over the YAML file. See
-`configs/default.yaml` for the full set of knobs.
-
----
-
-## Evaluation
-
-### Paired FX retrieval
-
-```bash
-python evaluate/retrieval.py \
-    --dataset /path/to/MUSDB18_paired_fx_corrected_5/ \
-    --checkpoint checkpoints/stemfx_main/best_checkpoint.pt \
-    --device cuda:0
-```
-
-### Style transfer (free + forced MRSTFT)
-
-```bash
-python evaluate/style_transfer.py \
-    --original_dir /path/to/MUSDB18_normalized/test \
-    --target_dir /path/to/MUSDB18_styled/test \
-    --checkpoint checkpoints/stemfx_main/best_checkpoint.pt \
-    --output_dir outputs/eval_st \
-    --num_examples 50
-```
-
----
-
-## Directory layout
-
-```
-stemfx/                       # installed Python package
-    api.py                    # high-level inference wrapper
-    encoder.py                # BSFiLM Encoder
-    generator.py              # FX Chain Generator
-    model.py                  # StemFX nn.Module (encoder + generator)
-    tokenizer.py              # FX-chain tokenization (multiafx vocabulary)
-    losses.py                 # FXChainLoss, MultiResolutionSTFTLoss
-    separator.py              # SCNetSeparator (bundled SCNet)
-    _scnet_infer.py           # chunked overlap-add separation
-    weights.py                # checkpoint resolution + download
-    third_party/              # vendored SCNet source (MIT, see NOTICE)
-    mixing_features.py        # FiLM feature extractor (44.1 kHz)
-    normalization.py          # multiafx parameter ranges
-
-configs/default.yaml          # training config (paper main)
-data/sepaug_dataset.py        # Sep-Aug paired dataset + DataLoader
-pipeline/                     # data preprocessing scripts
-    preprocess_fma.py         # SCNet separation
-    augment_stems.py          # multilib FX augmentation
-    compute_stem_lufs.py      # per-stem LUFS + valid_tracks.json
-evaluate/                     # evaluation scripts
-    retrieval.py              # paired FX retrieval
-    style_transfer.py         # free + forced MRSTFT
-train.py                      # config-driven training entry point
-tests/                        # pytest smoke tests
-```
-
----
+- `stemfx/api.py`, `stemfx/__init__.py`: public inference API and model loading.
+- `stemfx/model.py`, `encoder.py`, `generator.py`: model architecture and generation.
+- `stemfx/mixing_features.py`, `tokenizer.py`, `normalization.py`: feature extraction and FX decoding.
+- `stemfx/separator.py`, `_scnet_infer.py`, `weights.py`, `third_party/`: source separation and checkpoint management.
+- `tests/`: inference smoke tests.
 
 ## Citation
 

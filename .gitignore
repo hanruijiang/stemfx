@@ -5,8 +5,6 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
-.coverage
-htmlcov/
 .tox/
 .mypy_cache/
 .venv/
@@ -14,17 +12,12 @@ venv/
 .DS_Store
 
 # Local data and outputs
-data_prepared/
 checkpoints/
 outputs/
-runs/
 *.wav
 *.mp3
 *.pt
-!tests/fixtures/*.wav
-
-# Paper sources — keep private until published
-*.pdf
+*.ckpt
 
 # IDE
 .idea/

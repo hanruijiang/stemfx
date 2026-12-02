@@ -17,7 +17,6 @@ import torch as _torch
 from stemfx.api import StemFX, TransferResult
 from stemfx.encoder import BSFiLMEncoder
 from stemfx.generator import FXChainGenerator
-from stemfx.losses import FXChainLoss, MultiResolutionSTFTLoss
 from stemfx.model import StemFX as StemFXNet
 from stemfx.tokenizer import FXChainTokenizer
 from stemfx.weights import (
@@ -34,9 +33,7 @@ __all__ = [
     "TransferResult",
     "BSFiLMEncoder",
     "FXChainGenerator",
-    "FXChainLoss",
     "FXChainTokenizer",
-    "MultiResolutionSTFTLoss",
     "StemFXNet",
     "default_checkpoint_path",
     "default_scnet_path",

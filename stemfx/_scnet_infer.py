@@ -67,9 +67,12 @@ def load_config(config_path: str) -> Config:
 
 def prefer_target_instrument(config: Config) -> List[str]:
     """Target instrument list, or all instruments when none is pinned."""
-    if getattr(config.training, "target_instrument", None):
-        return [config.training.target_instrument]
-    return list(config.training.instruments)
+    # Accept upstream YAML files as well as the bundled inference config.
+    legacy = config.get("training", {})
+    target = config.inference.get("target_instrument", legacy.get("target_instrument"))
+    if target:
+        return [target]
+    return list(config.inference.get("instruments", legacy.get("instruments", config.model.sources)))
 
 
 def get_windowing_array(window_size: int, fade_size: int) -> torch.Tensor:
@@ -135,7 +138,7 @@ def demix(
         mix = nn.functional.pad(mix, (border, border), mode="reflect")
 
     # AMP is a CUDA-only path upstream; on CPU it would be an inert no-op.
-    use_amp = getattr(config.training, "use_amp", True)
+    use_amp = config.inference.get("use_amp", config.get("training", {}).get("use_amp", True))
     dev = torch.device(device)
     amp_ctx = (
         torch.amp.autocast("cuda", enabled=use_amp)

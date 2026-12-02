@@ -1,12 +1,10 @@
 """
-Utility functions for mixing feature extraction and audio augmentations.
+Mixing feature extraction for inference.
 """
 
 import torch
 import torch.nn.functional as F
 import torchaudio
-import numpy as np
-from scipy.signal import butter, sosfilt
 
 
 # =============================================================================
@@ -355,125 +353,3 @@ class MixingFeatureExtractor:
             )
 
         return result
-
-
-# =============================================================================
-# Audio Augmentations (Degradations)
-# =============================================================================
-
-class AudioAugmenter:
-    """Apply mixing degradation augmentations to separated stems."""
-
-    def __init__(self, sample_rate=44100, gain_range=9.0, prob=0.5):
-        self.sr = sample_rate
-        self.gain_range = gain_range
-        self.prob = prob
-
-    def augment_stems(self, stems_dict):
-        """
-        Apply random degradations to stems.
-
-        Args:
-            stems_dict: Dict with keys ['vocals', 'bass', 'drums', 'other']
-                       Each value is tensor of shape (2, T) for stereo
-
-        Returns:
-            augmented_stems: Dict with augmented stems
-        """
-        aug_stems = {}
-
-        for stem_name, stem_audio in stems_dict.items():
-            audio = stem_audio.clone()
-
-            # Gain imbalance
-            if torch.rand(1) < self.prob:
-                gain_db = torch.rand(1) * 2 * self.gain_range - self.gain_range
-                gain_linear = 10 ** (gain_db / 20)
-                audio = audio * gain_linear
-
-            # Spectral tilt (simple EQ)
-            if torch.rand(1) < self.prob:
-                audio = self.apply_spectral_tilt(audio)
-
-            # Compression
-            if torch.rand(1) < self.prob:
-                audio = self.apply_compression(audio)
-
-            # Bandwidth limiting
-            if torch.rand(1) < self.prob:
-                audio = self.apply_bandwidth_limit(audio)
-
-            aug_stems[stem_name] = audio
-
-        # Apply reverb to mixture (after summing)
-        if torch.rand(1) < self.prob:
-            mixture = sum(aug_stems.values())
-            mixture = self.apply_reverb(mixture)
-            # Redistribute reverb proportionally
-            total_energy = sum([torch.mean(s ** 2) for s in aug_stems.values()]) + 1e-8
-            for stem_name in aug_stems.keys():
-                stem_energy = torch.mean(aug_stems[stem_name] ** 2)
-                proportion = stem_energy / total_energy
-                aug_stems[stem_name] = aug_stems[stem_name] + mixture * proportion * 0.3
-
-        return aug_stems
-
-    def apply_spectral_tilt(self, audio):
-        """Apply spectral tilt using simple shelving filter."""
-        # High-pass or low-pass emphasis
-        if torch.rand(1) < 0.5:
-            # High-frequency boost
-            sos = butter(2, 2000, btype='high', fs=self.sr, output='sos')
-        else:
-            # Low-frequency boost
-            sos = butter(2, 500, btype='low', fs=self.sr, output='sos')
-
-        audio_np = audio.cpu().numpy()
-        filtered = sosfilt(sos, audio_np, axis=-1)
-        return torch.from_numpy(filtered).to(audio.device).float()
-
-    def apply_compression(self, audio, threshold=-20, ratio=4):
-        """Apply simple dynamic range compression."""
-        # Convert to dB
-        audio_db = 20 * torch.log10(torch.abs(audio) + 1e-8)
-
-        # Compress above threshold
-        mask = audio_db > threshold
-        compressed_db = audio_db.clone()
-        compressed_db[mask] = threshold + (audio_db[mask] - threshold) / ratio
-
-        # Convert back to linear
-        compressed = torch.sign(audio) * (10 ** (compressed_db / 20))
-        return compressed
-
-    def apply_bandwidth_limit(self, audio):
-        """Apply bandwidth limiting (low-pass filter)."""
-        cutoff = torch.rand(1) * 8000 + 4000  # 4-12 kHz
-        sos = butter(4, cutoff.item(), btype='low', fs=self.sr, output='sos')
-
-        audio_np = audio.cpu().numpy()
-        filtered = sosfilt(sos, audio_np, axis=-1)
-        return torch.from_numpy(filtered).to(audio.device).float()
-
-    def apply_reverb(self, audio, decay=0.5):
-        """Apply simple reverb using exponential decay."""
-        # Simple reverb impulse response
-        reverb_length = int(self.sr * decay)
-        t = torch.linspace(0, decay, reverb_length, device=audio.device)
-        impulse = torch.exp(-t / (decay / 4)) * torch.randn(reverb_length, device=audio.device) * 0.1
-
-        # Convolve with impulse response (per channel)
-        reverb_audio = []
-        for ch in range(audio.shape[0]):
-            conv = F.conv1d(
-                audio[ch:ch+1].unsqueeze(0),
-                impulse.unsqueeze(0).unsqueeze(0),
-                padding=reverb_length // 2
-            )
-            reverb_audio.append(conv.squeeze(0))
-
-        reverb_audio = torch.cat(reverb_audio, dim=0)
-
-        # Mix with dry signal
-        wet_dry = 0.3
-        return audio * (1 - wet_dry) + reverb_audio[:, :audio.shape[1]] * wet_dry

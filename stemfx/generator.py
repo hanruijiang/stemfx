@@ -9,7 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
-from typing import Tuple, Optional
+from typing import Tuple
 
 
 class PositionalEncoding(nn.Module):
@@ -170,84 +170,6 @@ class FXChainGenerator(nn.Module):
         # Initialize output heads
         nn.init.normal_(self.token_head.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.token_head.bias)
-
-    def forward(
-        self,
-        embedding_pairs: torch.Tensor,
-        target_tokens: torch.Tensor,
-        teacher_forcing: bool = True
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Forward pass with teacher forcing for training.
-
-        Args:
-            embedding_pairs: (B, encoder_dim * 2) concatenated embeddings [emb_orig, emb_aug]
-            target_tokens: (B, seq_len) target token sequence (for teacher forcing)
-            teacher_forcing: Whether to use teacher forcing (True for training)
-
-        Returns:
-            token_logits: (B, seq_len, vocab_size) token prediction logits
-            value_preds: (B, seq_len) continuous value predictions in [0, 1]
-        """
-        batch_size, seq_len = target_tokens.shape
-
-        # ===== 1. Project encoder embeddings to memory =====
-        # Split embedding_pairs back into original and augmented, project each separately
-        emb_orig = embedding_pairs[:, :self.encoder_dim]   # (B, encoder_dim)
-        emb_aug = embedding_pairs[:, self.encoder_dim:]    # (B, encoder_dim)
-
-        mem_orig = self.embedding_proj(emb_orig).unsqueeze(1)  # (B, 1, hidden_dim)
-        mem_aug = self.embedding_proj(emb_aug).unsqueeze(1)    # (B, 1, hidden_dim)
-        memory = torch.cat([mem_orig, mem_aug], dim=1)  # (B, 2, hidden_dim)
-        memory = memory + self.memory_pos_embedding.unsqueeze(0)  # distinguish orig vs aug
-
-        # ===== 2. Shift target tokens right for teacher forcing =====
-        # Create input sequence by prepending BOS and removing last token
-        # This prevents the model from seeing the answer at position i when predicting position i
-        # Input: [BOS, tok0, tok1, tok2, ..., tok_{n-2}]
-        # Target: [tok0, tok1, tok2, tok3, ..., tok_{n-1}]
-        bos_token = torch.full(
-            (batch_size, 1),
-            self.bos_token_idx,
-            dtype=torch.long,
-            device=target_tokens.device
-        )
-
-        # Shift right: [BOS] + target_tokens[:, :-1]
-        input_tokens = torch.cat([bos_token, target_tokens[:, :-1]], dim=1)  # (B, seq_len)
-
-        # ===== 3. Embed input tokens =====
-        token_emb = self.token_embedding(input_tokens)  # (B, seq_len, hidden_dim)
-        token_emb = self.pos_encoding(token_emb)  # Add positional encoding
-
-        # ===== 4. Create causal mask for autoregressive generation =====
-        # Prevent attending to future tokens
-        tgt_mask = self._generate_square_subsequent_mask(seq_len).to(token_emb.device)
-
-        # Create padding mask (based on INPUT tokens after right-shift)
-        tgt_key_padding_mask = (input_tokens == self.pad_token_idx)
-
-        # ===== 5. Transformer decoder =====
-        # Cross-attention: query from token_emb, key/value from memory
-        decoder_output = self.transformer_decoder(
-            tgt=token_emb,
-            memory=memory,
-            tgt_mask=tgt_mask,
-            tgt_key_padding_mask=tgt_key_padding_mask
-        )  # (B, seq_len, hidden_dim)
-
-        # ===== 6. Output heads =====
-        token_logits = self.token_head(decoder_output)  # (B, seq_len, vocab_size)
-
-        # Parameter-aware value head: concat decoder hidden state with
-        # the previous token's embedding (the param name at VALUE positions).
-        # input_tokens contains the right-shifted sequence, so input_tokens[i]
-        # is the token that precedes target position i (i.e., the param name).
-        prev_token_emb = self.token_embedding(input_tokens)  # (B, seq_len, hidden_dim)
-        value_input = torch.cat([decoder_output, prev_token_emb], dim=-1)  # (B, seq_len, hidden_dim * 2)
-        value_preds = self.value_head(value_input).squeeze(-1).clamp(0.0, 1.0)  # (B, seq_len)
-
-        return token_logits, value_preds
 
     def generate(
         self,

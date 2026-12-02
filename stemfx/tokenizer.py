@@ -1,14 +1,13 @@
 """
 Tokenization system for multilib FX chain prediction.
 
-Converts multilib FX metadata to token sequences for transformer training.
+Builds the pretrained FX vocabulary and decodes predicted token sequences.
 Uses effect-specific parameter names to avoid ambiguity.
 """
 
-from typing import Dict, List, Tuple
-import torch
+from typing import Dict, List
 
-from stemfx.normalization import normalize_param, denormalize_param, quantize_value, get_all_param_keys
+from stemfx.normalization import denormalize_param, get_all_param_keys
 from multiafx import registry as _registry
 
 # Build a name->EffectDef dict for compatibility with the original tokenizer code.
@@ -119,88 +118,6 @@ class FXChainTokenizer:
         """Check if token index is a VALUE token."""
         return self.value_token_start <= token_idx <= self.value_token_end
 
-    def encode_fx_chain(self, fx_metadata: Dict) -> Tuple[List[int], List[float], List[bool]]:
-        """
-        Encode multilib FX metadata to token sequence using effect-specific parameter names.
-
-        Multilib metadata uses 'effect' and 'params' keys (library/category are metadata-only).
-
-        Args:
-            fx_metadata: FX metadata dict from JSON file
-
-        Returns:
-            tokens: List of token indices
-            values: List of normalized continuous values (for VALUE tokens)
-            value_mask: Boolean mask indicating which tokens are VALUE tokens
-        """
-        tokens = [self.bos_token_idx]
-        values = [0.0]
-        value_mask = [False]
-
-        # Process each stem
-        for stem_name in self.STEMS:
-            if stem_name not in fx_metadata['stems']:
-                continue
-
-            stem_data = fx_metadata['stems'][stem_name]
-            fx_chain = stem_data.get('fx_chain', [])
-
-            if len(fx_chain) == 0:
-                continue
-
-            # Add stem token
-            tokens.append(self.token_to_idx[stem_name])
-            values.append(0.0)
-            value_mask.append(False)
-
-            # Process each effect in chain
-            for effect in fx_chain:
-                fx_type = effect['effect']
-                params = effect['params']
-
-                # Add FX type token
-                tokens.append(self.token_to_idx[fx_type])
-                values.append(0.0)
-                value_mask.append(False)
-
-                # Add parameter-value pairs
-                for param_name, param_value in params.items():
-                    # Create effect-specific parameter key
-                    param_key = f"{fx_type}_{param_name}"
-
-                    # Add parameter name token
-                    if param_key in self.token_to_idx:
-                        tokens.append(self.token_to_idx[param_key])
-                        values.append(0.0)
-                        value_mask.append(False)
-                    else:
-                        print(f"Warning: Unknown parameter {param_key}, skipping")
-                        continue
-
-                    # Continuous value - normalize with effect type
-                    try:
-                        normalized = normalize_param(param_value, param_name, fx_type)
-                        bin_idx = quantize_value(normalized)
-                        value_token_idx = self.value_token_start + bin_idx
-
-                        tokens.append(value_token_idx)
-                        values.append(normalized)
-                        value_mask.append(True)
-                    except ValueError as e:
-                        print(f"Warning: {e}, skipping")
-
-            # Add separator after each stem
-            tokens.append(self.sep_token_idx)
-            values.append(0.0)
-            value_mask.append(False)
-
-        # Add EOS token
-        tokens.append(self.eos_token_idx)
-        values.append(0.0)
-        value_mask.append(False)
-
-        return tokens, values, value_mask
-
     def decode_fx_chain(self, tokens: List[int], values: List[float]) -> Dict:
         """
         Decode token sequence back to multilib FX metadata structure.
@@ -288,32 +205,3 @@ class FXChainTokenizer:
             i += 1
 
         return fx_metadata
-
-    def batch_encode(self, fx_metadata_list: List[Dict], max_length: int = 256) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Batch encode multiple FX chains with padding.
-
-        Args:
-            fx_metadata_list: List of FX metadata dicts
-            max_length: Maximum sequence length (pad/truncate to this)
-
-        Returns:
-            tokens_batch: (B, max_length) tensor of token indices
-            values_batch: (B, max_length) tensor of normalized values
-            value_mask_batch: (B, max_length) tensor of VALUE token masks
-        """
-        batch_size = len(fx_metadata_list)
-
-        tokens_batch = torch.full((batch_size, max_length), self.pad_token_idx, dtype=torch.long)
-        values_batch = torch.zeros(batch_size, max_length, dtype=torch.float32)
-        value_mask_batch = torch.zeros(batch_size, max_length, dtype=torch.bool)
-
-        for i, fx_metadata in enumerate(fx_metadata_list):
-            tokens, values, value_mask = self.encode_fx_chain(fx_metadata)
-
-            seq_len = min(len(tokens), max_length)
-            tokens_batch[i, :seq_len] = torch.tensor(tokens[:seq_len], dtype=torch.long)
-            values_batch[i, :seq_len] = torch.tensor(values[:seq_len], dtype=torch.float32)
-            value_mask_batch[i, :seq_len] = torch.tensor(value_mask[:seq_len], dtype=torch.bool)
-
-        return tokens_batch, values_batch, value_mask_batch

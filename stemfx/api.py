@@ -14,7 +14,7 @@ Both run the default StemFX paper checkpoint loaded via :py:func:`load`.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
 
@@ -25,7 +25,6 @@ import torchaudio
 
 from stemfx.model import StemFX as _StemFXNet
 from stemfx.tokenizer import FXChainTokenizer
-from stemfx.normalization import quantize_value
 from stemfx.weights import resolve_checkpoint
 
 
@@ -187,7 +186,7 @@ class StemFX:
 
         chain = self._predict_chain(emb_orig, emb_tgt, max_length=max_length)
 
-        # Apply chain to full-length original stems via multiafx.
+        # Apply chain to the original inference segments via multiafx.
         from multiafx import FXChain
         processed: Dict[str, torch.Tensor] = {}
         for stem in STEM_NAMES:

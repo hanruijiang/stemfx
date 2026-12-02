@@ -1,8 +1,7 @@
 """
 Combined BSFiLM Encoder + FX Chain Generator for end-to-end FX chain prediction.
 
-This is the main paper architecture. Encoder and generator are trained jointly
-with cross-entropy loss against tokenized FX chains.
+Pretrained encoder and generator for inference.
 """
 
 import torch
@@ -104,36 +103,6 @@ class StemFX(nn.Module):
             device = next(iter(stems_dict.values())).device
             features = torch.zeros(batch_size, self.feature_dim, device=device)
         return self.encoder(stems_dict, features)
-
-    def forward(
-        self,
-        original_stems: Dict[str, torch.Tensor],
-        augmented_stems: Dict[str, torch.Tensor],
-        target_tokens: torch.Tensor,
-        teacher_forcing: bool = True,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Training forward pass with teacher forcing.
-
-        Args:
-            original_stems: Dict[stem_name, (B, 2, T)] for the 4 stems.
-            augmented_stems: Same shape, FX-applied version.
-            target_tokens: (B, seq_len) token sequence for teacher forcing.
-
-        Returns:
-            token_logits: (B, seq_len, vocab_size)
-            value_preds:  (B, seq_len)
-        """
-        emb_original = F.normalize(self._encode_stems(original_stems), p=2, dim=-1)
-        emb_augmented = F.normalize(self._encode_stems(augmented_stems), p=2, dim=-1)
-        embedding_pairs = torch.cat([emb_original, emb_augmented], dim=1)
-
-        token_logits, value_preds = self.generator(
-            embedding_pairs=embedding_pairs,
-            target_tokens=target_tokens,
-            teacher_forcing=teacher_forcing,
-        )
-        return token_logits, value_preds
 
     @torch.no_grad()
     def generate(
