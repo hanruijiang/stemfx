@@ -46,7 +46,6 @@ def load(
     device: _Optional[str] = None,
     scnet_model: _Optional[str] = None,
     scnet_config: _Optional[str] = None,
-    scnet_dir: _Optional[str] = None,
 ) -> StemFX:
     """Load the default paper StemFX model.
 
@@ -61,7 +60,6 @@ def load(
             use, so ``model.embed(<wav path>)`` works out of the box.
         scnet_config: Override the SCNet YAML config. Defaults to the config
             bundled with StemFX, which matches the default checkpoint.
-        scnet_dir: Deprecated and ignored; the SCNet source is now vendored.
 
     Returns:
         :class:`StemFX` ready for inference.
@@ -93,10 +91,8 @@ def load(
         dropout=0.0,
         max_seq_len=args.get("max_seq_len", 512),
         pad_token_idx=tokenizer.pad_token_idx,
-        bos_token_idx=tokenizer.bos_token_idx,
-        num_memory_tokens=args.get("num_memory_tokens", 4),
     ).to(dev)
-    net.load_state_dict(ckpt["model_state_dict"])
+    net.load_state_dict(ckpt["model_state_dict"], strict=True)
     net.eval()
 
     api = StemFX(net=net, tokenizer=tokenizer, device=dev, separator=None)

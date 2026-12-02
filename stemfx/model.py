@@ -6,8 +6,7 @@ Pretrained encoder and generator for inference.
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from typing import Dict, Tuple
+from typing import Dict
 
 from stemfx.encoder import BSFiLMEncoder
 from stemfx.mixing_features import MixingFeatureExtractor
@@ -21,7 +20,7 @@ class StemFX(nn.Module):
     Architecture:
         Original stems  → BSFiLM Encoder → emb_orig
         Augmented stems → BSFiLM Encoder → emb_aug
-        [emb_orig, emb_aug] → FXChainGenerator → FX tokens + values
+        [emb_orig, emb_aug] → FXChainGenerator → FX tokens
     """
 
     def __init__(
@@ -44,8 +43,6 @@ class StemFX(nn.Module):
         dropout: float = 0.1,
         max_seq_len: int = 512,
         pad_token_idx: int = 0,
-        bos_token_idx: int = 1,
-        num_memory_tokens: int = 4,
     ):
         super().__init__()
 
@@ -85,8 +82,6 @@ class StemFX(nn.Module):
             dropout=dropout,
             max_seq_len=max_seq_len,
             pad_token_idx=pad_token_idx,
-            bos_token_idx=bos_token_idx,
-            num_memory_tokens=num_memory_tokens,
         )
 
     def _encode_stems(self, stems_dict: Dict[str, torch.Tensor]) -> torch.Tensor:
@@ -103,33 +98,6 @@ class StemFX(nn.Module):
             device = next(iter(stems_dict.values())).device
             features = torch.zeros(batch_size, self.feature_dim, device=device)
         return self.encoder(stems_dict, features)
-
-    @torch.no_grad()
-    def generate(
-        self,
-        original_stems: Dict[str, torch.Tensor],
-        augmented_stems: Dict[str, torch.Tensor],
-        max_length: int = 256,
-        bos_token_idx: int = 1,
-        eos_token_idx: int = 2,
-        temperature: float = 1.0,
-        top_k: int = 0,
-        top_p: float = 0.9,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Autoregressive FX-chain generation. Returns (tokens, values)."""
-        emb_original = F.normalize(self._encode_stems(original_stems), p=2, dim=-1)
-        emb_augmented = F.normalize(self._encode_stems(augmented_stems), p=2, dim=-1)
-        embedding_pairs = torch.cat([emb_original, emb_augmented], dim=1)
-
-        return self.generator.generate(
-            embedding_pairs=embedding_pairs,
-            max_length=max_length,
-            bos_token_idx=bos_token_idx,
-            eos_token_idx=eos_token_idx,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-        )
 
     def count_parameters(self) -> Dict[str, int]:
         encoder_params = sum(p.numel() for p in self.encoder.parameters() if p.requires_grad)

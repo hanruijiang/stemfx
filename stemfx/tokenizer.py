@@ -21,9 +21,9 @@ class FXChainTokenizer:
     Vocabulary structure:
         [0-3]          Special: [PAD], [BOS], [EOS], [SEP]
         [4-7]          Stems: vocals, bass, drums, other
-        [8-90]         FX Types: 83 multilib effects (sorted alphabetically)
-        [91-N]         Effect-specific parameter names (sorted)
-        [N+1-N+101]   Numeric Values: 101 bins (0.00 to 1.00)
+        FX types       Registry effects (sorted alphabetically)
+        Parameters     Effect-specific parameter names (sorted)
+        Numeric values 101 bins (0.00 to 1.00)
     """
 
     # Special tokens
@@ -87,7 +87,6 @@ class FXChainTokenizer:
             idx += 1
         self.value_token_end = idx - 1
 
-        print(f"Built multilib vocabulary with {len(self.token_to_idx)} tokens")
 
     @property
     def vocab_size(self) -> int:

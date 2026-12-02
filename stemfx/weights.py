@@ -9,6 +9,7 @@ GitHub release — StemFX does not mirror those weights (see
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import shutil
 import tempfile
@@ -138,7 +139,7 @@ def default_scnet_path(cache_dir: Optional[str] = None, verify: bool = True) -> 
             return str(target)
         target.unlink()  # corrupt or truncated; re-fetch
 
-    print(f"Downloading SCNet separator weights (~214 MB) from {SCNET_URL}")
+    logging.getLogger(__name__).info("Downloading SCNet separator weights (~214 MB) from %s", SCNET_URL)
     with tempfile.NamedTemporaryFile(dir=target_dir, delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:

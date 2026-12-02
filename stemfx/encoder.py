@@ -256,7 +256,6 @@ class AxialTransformerBlock(nn.Module):
         self.freq_rope = RotaryPositionEmbedding(self.head_dim)
 
         # FiLM layer applied after freq-axis attention
-        self.film = FiLMLayer(d_model)
 
     def _attention(self, x, q_proj, k_proj, v_proj, out_proj, attn_dropout, rope):
         """
@@ -548,7 +547,6 @@ class BandSplitEncoder(nn.Module):
                 dummy_input = torch.zeros(1, channels, split_size, dummy_time_frames)
                 dummy_output = self.subnet_cnns[0](dummy_input)
                 self.freq_dim = dummy_output.shape[2]
-                self.time_dim = dummy_output.shape[3]
 
             total_channels = cnn_out_channels * self.n_subbands * self.freq_dim
         else:
@@ -577,7 +575,6 @@ class BandSplitEncoder(nn.Module):
             with torch.no_grad():
                 dummy_input = torch.zeros(1, channels, split_size, dummy_time_frames)
                 dummy_out = self.band_projection(dummy_input)
-                self.time_dim = dummy_out.shape[2]
 
         # Attention pooling layer
         self.attention_pooling = AttentionPooling(
@@ -603,10 +600,6 @@ class BandSplitEncoder(nn.Module):
         # Convert stems to mel spectrogram
         x = self.mel_preprocessor(stems_dict)  # (B, 8, n_mels, time_frames)
 
-        # Debug: Check mel spectrogram
-        if torch.isnan(x).any():
-            print(f"[BandSplitEncoder] NaN in mel spectrogram after preprocessing!")
-            print(f"  NaN count: {torch.isnan(x).sum()}/{x.numel()}")
 
         B = x.size(0)
 
@@ -659,13 +652,9 @@ class BandSplitEncoder(nn.Module):
         batch_size, channels, freq, time = concat_features.shape
         flattened = concat_features.view(batch_size, channels * freq, time)
 
-        if torch.isnan(flattened).any():
-            print(f"[BandSplitEncoder] NaN before attention pooling!")
 
         embedding = self.attention_pooling(flattened)
 
-        if torch.isnan(embedding).any():
-            print(f"[BandSplitEncoder] NaN in embedding after attention pooling!")
 
         return embedding
 
@@ -706,13 +695,9 @@ class BandSplitEncoder(nn.Module):
         B, K, T, D = x.shape
         x = x.permute(0, 1, 3, 2).reshape(B, K * D, T)
 
-        if torch.isnan(x).any():
-            print(f"[BandSplitEncoder] NaN before attention pooling!")
 
         embedding = self.attention_pooling(x)
 
-        if torch.isnan(embedding).any():
-            print(f"[BandSplitEncoder] NaN in embedding after attention pooling!")
 
         return embedding
 
@@ -772,22 +757,12 @@ class MixingFeatureEncoder(nn.Module):
         D = self._D
         N = self._N_BLOCKS
 
-        if torch.isnan(features).any():
-            print(f"[MixingFeatureEncoder] NaN in input features!")
-        if torch.isinf(features).any():
-            print(f"[MixingFeatureEncoder] Inf in input features!")
 
         h = self.feature_mlp(features)
 
-        if torch.isnan(h).any():
-            print(f"[MixingFeatureEncoder] NaN after feature_mlp!")
-        if torch.isinf(h).any():
-            print(f"[MixingFeatureEncoder] Inf after feature_mlp!")
 
         film_flat = self.film_head(h)
 
-        if torch.isnan(film_flat).any():
-            print(f"[MixingFeatureEncoder] NaN after film_head!")
 
         film_params = {}
         idx = 0
@@ -811,10 +786,10 @@ class MixingFeatureEncoder(nn.Module):
 
 class BSFiLMEncoder(nn.Module):
     """
-    Complete mixing style encoder using ResNet50 with FiLM conditioning.
+    Band-split mixing style encoder with FiLM conditioning.
 
     Combines:
-    1. ResNet50 audio encoder (memory efficient)
+    1. Band-split audio encoder (CNN or Roformer)
     2. FiLM conditioning based on mixing features
     """
 
@@ -873,25 +848,12 @@ class BSFiLMEncoder(nn.Module):
         # Generate FiLM parameters from mixing features (skip if disabled)
         film_params = None
         if self.use_film:
-            # Debug: Check mixing features
-            if torch.isnan(mixing_features).any():
-                print(f"[BSFiLMEncoder] NaN in mixing_features input!")
-                print(f"  NaN count: {torch.isnan(mixing_features).sum()}/{mixing_features.numel()}")
 
             film_params = self.film_encoder(mixing_features)
 
-            # Debug: Check FiLM params
-            for key, val in film_params.items():
-                if torch.isnan(val).any():
-                    print(f"[BSFiLMEncoder] NaN in film_params[{key}]!")
-                    break
 
         # Encode audio (with or without FiLM conditioning)
         embedding = self.audio_encoder(stems_dict, film_params=film_params)  # (B, embed_dim)
 
-        # Debug: Check final embedding
-        if torch.isnan(embedding).any():
-            print(f"[BSFiLMEncoder] NaN in final embedding!")
-            print(f"  NaN count: {torch.isnan(embedding).sum()}/{embedding.numel()}")
 
         return embedding

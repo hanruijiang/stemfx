@@ -35,7 +35,6 @@ class SCNetSeparator:
         model_path: Optional[str] = None,
         config_path: Optional[str] = None,
         device: str = "cuda",
-        scnet_dir: Optional[str] = None,   # accepted for backwards compatibility
     ):
         """Build a separator.
 
@@ -45,8 +44,6 @@ class SCNetSeparator:
             config_path: SCNet YAML config. Defaults to the bundled config that
                 matches the default checkpoint.
             device: Torch device string.
-            scnet_dir: Ignored. Retained so existing call sites keep working now
-                that the model source is vendored.
         """
         from stemfx.third_party.scnet import SCNet
 

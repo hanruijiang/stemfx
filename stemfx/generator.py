@@ -2,14 +2,13 @@
 Transformer-based FX chain generator.
 
 Takes concatenated embeddings [emb_orig, emb_aug] and autoregressively
-predicts FX chain token sequences with dual output heads (token + value).
+predicts FX chain token sequences with greedy decoding.
 """
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 import math
-from typing import Tuple
+from typing import List, Optional
 
 
 class PositionalEncoding(nn.Module):
@@ -68,8 +67,6 @@ class FXChainGenerator(nn.Module):
         dropout: float = 0.1,
         max_seq_len: int = 512,
         pad_token_idx: int = 0,
-        bos_token_idx: int = 1,
-        num_memory_tokens: int = 4
     ):
         """
         Initialize FX chain generator.
@@ -84,20 +81,10 @@ class FXChainGenerator(nn.Module):
             dropout: Dropout probability
             max_seq_len: Maximum sequence length
             pad_token_idx: Index of PAD token
-            bos_token_idx: Index of BOS (beginning of sequence) token
-            num_memory_tokens: Number of memory tokens for cross-attention (default: 8)
         """
         super().__init__()
 
-        self.vocab_size = vocab_size
         self.encoder_dim = encoder_dim
-        self.hidden_dim = hidden_dim
-        self.num_layers = num_layers
-        self.num_heads = num_heads
-        self.max_seq_len = max_seq_len
-        self.pad_token_idx = pad_token_idx
-        self.bos_token_idx = bos_token_idx
-        self.num_memory_tokens = 2  # 1 token per embedding × 2 = 2 total
 
         # ===== Embedding Layers =====
 
@@ -146,6 +133,7 @@ class FXChainGenerator(nn.Module):
         # Token head: Predict next token from vocabulary
         self.token_head = nn.Linear(hidden_dim, vocab_size)
 
+        # Retained for strict compatibility with pretrained checkpoints.
         # Value head: Parameter-aware continuous value prediction in [0, 1]
         # Concatenates decoder hidden state with previous token's embedding (param name)
         # so the value head knows which parameter it's predicting for.
@@ -171,85 +159,45 @@ class FXChainGenerator(nn.Module):
         nn.init.normal_(self.token_head.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.token_head.bias)
 
+    @torch.no_grad()
     def generate(
         self,
         embedding_pairs: torch.Tensor,
-        max_length: int = 256,
+        max_length: Optional[int] = None,
         bos_token_idx: int = 1,
         eos_token_idx: int = 2,
-        temperature: float = 1.0,
-        top_k: int = 0,
-        top_p: float = 0.9
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Autoregressive generation of FX chain.
+    ) -> List[int]:
+        """Greedy token generation for one pair; max_length excludes BOS."""
+        capacity = self.pos_encoding.pe.size(1)
+        if max_length is None:
+            max_length = min(512, capacity)
+        if not isinstance(max_length, int) or not 1 <= max_length <= capacity:
+            raise ValueError(f"max_length must be an integer between 1 and {capacity}")
+        if embedding_pairs.shape != (1, 2 * self.encoder_dim):
+            raise ValueError("Expected one pair of encoder embeddings")
 
-        Args:
-            embedding_pairs: (B, encoder_dim * 2) concatenated embeddings
-            max_length: Maximum sequence length to generate
-            bos_token_idx: Begin-of-sequence token index
-            eos_token_idx: End-of-sequence token index
-            temperature: Sampling temperature (higher = more random)
-            top_k: Top-k sampling (0 = disabled)
-            top_p: Nucleus sampling threshold
-
-        Returns:
-            generated_tokens: (B, seq_len) generated token sequence
-            generated_values: (B, seq_len) generated continuous values
-        """
-        batch_size = embedding_pairs.size(0)
         device = embedding_pairs.device
+        emb_o = embedding_pairs[:, :self.encoder_dim]
+        emb_a = embedding_pairs[:, self.encoder_dim:]
+        memory = torch.cat(
+            [self.embedding_proj(emb_o).unsqueeze(1),
+             self.embedding_proj(emb_a).unsqueeze(1)], dim=1,
+        )
+        memory = memory + self.memory_pos_embedding.unsqueeze(0)
 
-        # Initialize with BOS token
-        generated_tokens = torch.full((batch_size, 1), bos_token_idx, dtype=torch.long, device=device)
-        generated_values = torch.zeros(batch_size, 1, device=device)
-
-        # Project encoder embeddings to memory (shared projection, 1 token per embedding)
-        emb_orig = embedding_pairs[:, :self.encoder_dim]
-        emb_aug = embedding_pairs[:, self.encoder_dim:]
-        mem_orig = self.embedding_proj(emb_orig).unsqueeze(1)  # (B, 1, hidden_dim)
-        mem_aug = self.embedding_proj(emb_aug).unsqueeze(1)    # (B, 1, hidden_dim)
-        memory = torch.cat([mem_orig, mem_aug], dim=1)  # (B, 2, hidden_dim)
-        memory = memory + self.memory_pos_embedding.unsqueeze(0)  # distinguish orig vs aug
-
-        for step in range(max_length - 1):
-            # Embed current sequence
-            token_emb = self.token_embedding(generated_tokens)  # (B, cur_len, hidden_dim)
-            token_emb = self.pos_encoding(token_emb)
-
-            # Create causal mask
-            cur_len = generated_tokens.size(1)
-            tgt_mask = self._generate_square_subsequent_mask(cur_len).to(device)
-
-            # Transformer decoder
-            decoder_output = self.transformer_decoder(
-                tgt=token_emb,
-                memory=memory,
-                tgt_mask=tgt_mask
-            )  # (B, cur_len, hidden_dim)
-
-            # Get logits for last position
-            last_hidden = decoder_output[:, -1, :]  # (B, hidden_dim)
-            token_logits = self.token_head(last_hidden)  # (B, vocab_size)
-
-            # Parameter-aware value head: concat with previous token's embedding
-            last_input_token = generated_tokens[:, -1]  # (B,) — the token fed at this step
-            last_input_emb = self.token_embedding(last_input_token)  # (B, hidden_dim)
-            value_input = torch.cat([last_hidden, last_input_emb], dim=-1)  # (B, hidden_dim * 2)
-            value_pred = self.value_head(value_input).squeeze(-1).clamp(0.0, 1.0)  # (B,)
-
-            # Sample next token
-            next_token = self._sample_token(token_logits, temperature, top_k, top_p)  # (B,)
-
-            # Append to sequence
-            generated_tokens = torch.cat([generated_tokens, next_token.unsqueeze(1)], dim=1)
-            generated_values = torch.cat([generated_values, value_pred.unsqueeze(1)], dim=1)
-
-            # Check for EOS token
-            if (next_token == eos_token_idx).all():
+        tokens = [bos_token_idx]
+        for _ in range(max_length):
+            toks = torch.tensor([tokens], dtype=torch.long, device=device)
+            tok_emb = self.pos_encoding(self.token_embedding(toks))
+            mask = self._generate_square_subsequent_mask(toks.size(1)).to(device)
+            dec_out = self.transformer_decoder(
+                tgt=tok_emb, memory=memory, tgt_mask=mask
+            )
+            next_tok = int(self.token_head(dec_out[:, -1, :]).argmax(dim=-1).item())
+            tokens.append(next_tok)
+            if next_tok == eos_token_idx:
                 break
-
-        return generated_tokens, generated_values
+        return tokens
 
     def _generate_square_subsequent_mask(self, size: int) -> torch.Tensor:
         """
@@ -263,55 +211,3 @@ class FXChainGenerator(nn.Module):
         """
         mask = torch.triu(torch.ones(size, size), diagonal=1).bool()
         return mask
-
-    def _sample_token(
-        self,
-        logits: torch.Tensor,
-        temperature: float = 1.0,
-        top_k: int = 0,
-        top_p: float = 0.9
-    ) -> torch.Tensor:
-        """
-        Sample token from logits with temperature, top-k, and nucleus sampling.
-
-        Args:
-            logits: (B, vocab_size) token logits
-            temperature: Sampling temperature
-            top_k: Top-k sampling (0 = disabled)
-            top_p: Nucleus sampling threshold
-
-        Returns:
-            sampled_tokens: (B,) sampled token indices
-        """
-        # Apply temperature
-        logits = logits / temperature
-
-        # Top-k sampling
-        if top_k > 0:
-            top_k = min(top_k, logits.size(-1))
-            indices_to_remove = logits < torch.topk(logits, top_k)[0][..., -1, None]
-            logits[indices_to_remove] = float('-inf')
-
-        # Top-p (nucleus) sampling
-        if top_p < 1.0:
-            sorted_logits, sorted_indices = torch.sort(logits, descending=True)
-            cumulative_probs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
-
-            # Remove tokens with cumulative probability above threshold
-            sorted_indices_to_remove = cumulative_probs > top_p
-            sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
-            sorted_indices_to_remove[..., 0] = 0
-
-            # Scatter back to original indexing
-            indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
-            logits[indices_to_remove] = float('-inf')
-
-        # Sample from distribution
-        probs = F.softmax(logits, dim=-1)
-        sampled_tokens = torch.multinomial(probs, num_samples=1).squeeze(1)
-
-        return sampled_tokens
-
-    def count_parameters(self) -> int:
-        """Count total number of trainable parameters."""
-        return sum(p.numel() for p in self.parameters() if p.requires_grad)

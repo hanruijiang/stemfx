@@ -2,6 +2,8 @@
 Mixing feature extraction for inference.
 """
 
+import logging
+
 import torch
 import torch.nn.functional as F
 import torchaudio
@@ -20,8 +22,6 @@ class MixingFeatureExtractor:
         n_fft=1024,
         hop_length=256,
         n_mels=128,
-        use_detailed_spectral=False,
-        n_spectral_bins=32
     ):
         """
         Args:
@@ -29,15 +29,11 @@ class MixingFeatureExtractor:
             n_fft: FFT size
             hop_length: Hop length for STFT
             n_mels: Number of mel bands
-            use_detailed_spectral: If True, use detailed frequency curve instead of 3 bands
-            n_spectral_bins: Number of frequency bins for detailed spectral features
         """
         self.sr = sample_rate
         self.n_fft = n_fft
         self.hop_length = hop_length
         self.n_mels = n_mels
-        self.use_detailed_spectral = use_detailed_spectral
-        self.n_spectral_bins = n_spectral_bins
 
         # Mel spectrogram transform
         self.mel_transform = torchaudio.transforms.MelSpectrogram(
@@ -47,24 +43,6 @@ class MixingFeatureExtractor:
             n_mels=n_mels,
             power=2.0
         )
-
-    def get_feature_dim(self):
-        """
-        Get total feature dimension based on configuration.
-
-        Returns:
-            total_dim: Total number of features
-        """
-        # Per-stem features
-        dynamics_dim = 6
-        spectral_dim = 5 if not self.use_detailed_spectral else (self.n_spectral_bins + 2)
-        stereo_dim = 3
-        per_stem_dim = dynamics_dim + spectral_dim + stereo_dim
-
-        # Total: 4 stems × per_stem_dim + 4 rel_loudness + 4 masking
-        total_dim = 4 * per_stem_dim + 4 + 4
-
-        return total_dim
 
     def extract_all_features(self, stems_dict):
         """
@@ -113,8 +91,6 @@ class MixingFeatureExtractor:
         if rms.dim() > 1:
             rms = rms.squeeze()
         features.append(rms)
-        if torch.isnan(rms).any():
-            print(f"[extract_dynamics] NaN in RMS: {rms}")
 
         # Crest factor
         peak = torch.max(torch.abs(audio), dim=-1)[0]  # (2,)
@@ -123,16 +99,12 @@ class MixingFeatureExtractor:
             peak = peak.squeeze()
         crest = 20 * torch.log10(peak / (rms + 1e-8))
         features.append(crest)
-        if torch.isnan(crest).any():
-            print(f"[extract_dynamics] NaN in crest factor: {crest}, peak={peak}, rms={rms}")
 
         # Loudness (simplified LUFS approximation)
         loudness = self.compute_loudness(audio)
         # loudness is a scalar tensor, expand to (2,) for stereo
         loudness_stereo = torch.tensor([loudness.item(), loudness.item()], device=audio.device)
         features.append(loudness_stereo)  # Repeat for stereo
-        if torch.isnan(loudness).any():
-            print(f"[extract_dynamics] NaN in loudness: {loudness}")
 
         return torch.cat(features)  # (6,)
 
@@ -140,14 +112,7 @@ class MixingFeatureExtractor:
         """
         Extract spectral features.
 
-        Old mode (use_detailed_spectral=False):
-            Returns 5 features: low_energy, mid_energy, high_energy, tilt, flatness
-
-        New mode (use_detailed_spectral=True):
-            Returns n_spectral_bins + 2 features:
-            - n_spectral_bins: detailed frequency curve (subsampled mel energies)
-            - tilt: spectral tilt
-            - flatness: spectral flatness
+        Returns low, mid and high band energy, tilt, and flatness.
         """
         # Move mel_transform to same device as audio
         if self.mel_transform.spectrogram.window.device != audio.device:
@@ -156,82 +121,31 @@ class MixingFeatureExtractor:
         # Compute mel spectrogram
         mel_spec = self.mel_transform(audio)  # (2, n_mels, T)
         mel_spec_db = 10 * torch.log10(mel_spec + 1e-10)
-        if torch.isnan(mel_spec_db).any():
-            print(f"[extract_spectral] NaN in mel_spec_db after log10")
 
         # Average over time and channels
         mel_energy = mel_spec_db.mean(dim=(0, 2))  # (n_mels,)
-        if torch.isnan(mel_energy).any():
-            print(f"[extract_spectral] NaN in mel_energy: {mel_energy}")
 
-        if not self.use_detailed_spectral:
-            # OLD MODE: 3-band energy + tilt + flatness (5 features)
-            # Spectral statistics
-            low_band_bound = mel_energy.shape[0] // 4
-            high_band_bound = mel_energy.shape[0] // 4 * 3
-            low_energy = mel_energy[:low_band_bound].mean()  # Low frequencies
-            mid_energy = mel_energy[low_band_bound:high_band_bound].mean()  # Mid frequencies
-            high_energy = mel_energy[high_band_bound:].mean()  # High frequencies
-            if torch.isnan(low_energy).any():
-                print(f"[extract_spectral] NaN in low_energy: {low_energy}")
-            if torch.isnan(mid_energy).any():
-                print(f"[extract_spectral] NaN in mid_energy: {mid_energy}")
-            if torch.isnan(high_energy).any():
-                print(f"[extract_spectral] NaN in high_energy: {high_energy}")
+        # 3-band energy + tilt + flatness (5 features)
+        # Spectral statistics
+        low_band_bound = mel_energy.shape[0] // 4
+        high_band_bound = mel_energy.shape[0] // 4 * 3
+        low_energy = mel_energy[:low_band_bound].mean()  # Low frequencies
+        mid_energy = mel_energy[low_band_bound:high_band_bound].mean()  # Mid frequencies
+        high_energy = mel_energy[high_band_bound:].mean()  # High frequencies
 
-            # Spectral tilt (slope of energy across frequency)
-            freq_bins = torch.arange(self.n_mels, dtype=torch.float32, device=audio.device)
-            # Handle case where mel_energy is constant (would cause NaN in corrcoef)
-            if mel_energy.std() < 1e-6:
-                tilt = torch.tensor(0.0, device=audio.device)
-            else:
-                tilt = torch.corrcoef(torch.stack([freq_bins, mel_energy]))[0, 1]
-            if torch.isnan(tilt).any():
-                print(f"[extract_spectral] NaN in tilt: {tilt}, mel_energy.std={mel_energy.std()}")
-
-            # Spectral flatness (geometric mean / arithmetic mean)
-            flatness = torch.exp(torch.mean(torch.log(mel_spec + 1e-10))) / (torch.mean(mel_spec) + 1e-10)
-            if torch.isnan(flatness).any():
-                print(f"[extract_spectral] NaN in flatness: {flatness}")
-
-            features = torch.tensor([low_energy, mid_energy, high_energy, tilt, flatness], device=audio.device)
-            return features  # (5,)
-
+        # Spectral tilt (slope of energy across frequency)
+        freq_bins = torch.arange(self.n_mels, dtype=torch.float32, device=audio.device)
+        # Handle case where mel_energy is constant (would cause NaN in corrcoef)
+        if mel_energy.std() < 1e-6:
+            tilt = torch.tensor(0.0, device=audio.device)
         else:
-            # NEW MODE: Detailed frequency curve + tilt + flatness
-            # Subsample mel_energy to n_spectral_bins
-            if self.n_spectral_bins >= self.n_mels:
-                # If requesting more bins than available, just use all mel bins
-                detailed_curve = mel_energy
-            else:
-                # Interpolate to get n_spectral_bins
-                indices = torch.linspace(0, self.n_mels - 1, self.n_spectral_bins, device=audio.device)
-                # Use linear interpolation
-                detailed_curve = torch.nn.functional.interpolate(
-                    mel_energy.unsqueeze(0).unsqueeze(0),  # (1, 1, n_mels)
-                    size=self.n_spectral_bins,
-                    mode='linear',
-                    align_corners=True
-                ).squeeze()  # (n_spectral_bins,)
+            tilt = torch.corrcoef(torch.stack([freq_bins, mel_energy]))[0, 1]
 
-            # Spectral tilt (slope of energy across frequency)
-            freq_bins = torch.arange(self.n_spectral_bins, dtype=torch.float32, device=audio.device)
-            # Handle case where detailed_curve is constant (would cause NaN in corrcoef)
-            if detailed_curve.std() < 1e-6:
-                tilt = torch.tensor(0.0, device=audio.device)
-            else:
-                tilt = torch.corrcoef(torch.stack([freq_bins, detailed_curve]))[0, 1]
-            if torch.isnan(tilt).any():
-                print(f"[extract_spectral] NaN in tilt: {tilt}, detailed_curve.std={detailed_curve.std()}")
+        # Spectral flatness (geometric mean / arithmetic mean)
+        flatness = torch.exp(torch.mean(torch.log(mel_spec + 1e-10))) / (torch.mean(mel_spec) + 1e-10)
 
-            # Spectral flatness (geometric mean / arithmetic mean)
-            flatness = torch.exp(torch.mean(torch.log(mel_spec + 1e-10))) / (torch.mean(mel_spec) + 1e-10)
-            if torch.isnan(flatness).any():
-                print(f"[extract_spectral] NaN in flatness: {flatness}")
-
-            # Combine: detailed_curve (n_spectral_bins) + tilt + flatness
-            features = torch.cat([detailed_curve, torch.tensor([tilt, flatness], device=audio.device)])
-            return features  # (n_spectral_bins + 2,)
+        features = torch.tensor([low_energy, mid_energy, high_energy, tilt, flatness], device=audio.device)
+        return features  # (5,)
 
     def extract_stereo(self, audio):
         """Extract stereo features: ILD, correlation, MSR."""
@@ -241,8 +155,6 @@ class MixingFeatureExtractor:
         rms_L = torch.sqrt(torch.mean(L ** 2))
         rms_R = torch.sqrt(torch.mean(R ** 2))
         ild = 20 * torch.log10(rms_L / (rms_R + 1e-8))
-        if torch.isnan(ild).any():
-            print(f"[extract_stereo] NaN in ILD: {ild}, rms_L={rms_L}, rms_R={rms_R}")
 
         # Correlation
         L_centered = L - L.mean()
@@ -250,8 +162,6 @@ class MixingFeatureExtractor:
         corr = (L_centered * R_centered).sum() / (
             torch.sqrt((L_centered ** 2).sum() * (R_centered ** 2).sum()) + 1e-8
         )
-        if torch.isnan(corr).any():
-            print(f"[extract_stereo] NaN in correlation: {corr}")
 
         # Mid-Side Ratio (MSR)
         mid = (L + R) / 2
@@ -259,8 +169,6 @@ class MixingFeatureExtractor:
         E_mid = torch.mean(mid ** 2)
         E_side = torch.mean(side ** 2)
         msr = E_side / (E_mid + 1e-8)
-        if torch.isnan(msr).any():
-            print(f"[extract_stereo] NaN in MSR: {msr}, E_mid={E_mid}, E_side={E_side}")
 
         features = torch.tensor([ild, corr, msr], device=L.device)
         return features  # (3,)
@@ -277,8 +185,6 @@ class MixingFeatureExtractor:
         for stem_name, stem_audio in stems_dict.items():
             mel = self.mel_transform(stem_audio)  # (2, n_mels, T)
             stem_mels[stem_name] = mel.mean(dim=0)  # Average channels: (n_mels, T)
-            if torch.isnan(stem_mels[stem_name]).any():
-                print(f"[extract_masking] NaN in mel spectrogram for {stem_name}")
 
         # Compute masking dominance for each stem
         masking_features = []
@@ -300,8 +206,6 @@ class MixingFeatureExtractor:
 
             # Average masking across time and frequency
             avg_masking = masking.mean()
-            if torch.isnan(avg_masking).any():
-                print(f"[extract_masking] NaN in avg_masking for {stem_name}: {avg_masking}")
             masking_features.append(avg_masking)
 
         return torch.stack(masking_features)  # (4,)
@@ -311,8 +215,6 @@ class MixingFeatureExtractor:
         # K-weighting approximation (simplified)
         rms = torch.sqrt(torch.mean(audio ** 2))
         loudness = -0.691 + 10 * torch.log10(rms ** 2 + 1e-10)
-        if torch.isnan(loudness).any():
-            print(f"[compute_loudness] NaN in loudness: {loudness}, rms={rms}")
         return loudness
 
     def _flatten_features(self, features):
@@ -341,8 +243,9 @@ class MixingFeatureExtractor:
         if torch.isnan(result).any():
             nan_mask = torch.isnan(result)
             nan_count = nan_mask.sum().item()
-            print(f"[MixingFeatureExtractor] WARNING: {nan_count} NaN values detected in features, replacing with 0.0")
-            print(f"  This typically indicates silent or corrupted audio")
+            logging.getLogger(__name__).warning(
+                "%s NaN values in mixing features; replacing with zero", nan_count
+            )
             result = torch.where(nan_mask, torch.zeros_like(result), result)
 
         # Final sanity check

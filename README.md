@@ -38,7 +38,11 @@ Python 3.10+ is required. The StemFX checkpoint is downloaded from the
 Hugging Face Hub on first use. For mixed audio, the bundled SCNet separator
 downloads its pretrained checkpoint (~214 MB) on first use and caches it
 under `~/.cache/stemfx` (override with `STEMFX_CACHE_DIR`).
-Pre-separated stems bypass SCNet.
+Pre-separated stems bypass SCNet. Install the SoX executable for rendering
+SoX-based effects (for example, `sudo apt install sox` on Debian/Ubuntu or
+`brew install sox` on macOS). Keep the multiafx registry version compatible
+with the checkpoint: changing effect names or parameter ranges can change
+its token vocabulary and decoding.
 
 ## Inference
 
@@ -77,6 +81,10 @@ embedding = model.embed(stems)
 ```
 
 The inference wrapper crops or pads each stem to 10 seconds at 44.1 kHz.
+`embed()` accepts a single source or a non-empty sequence of sources.
+FX prediction uses greedy decoding with quantized parameter tokens.
+The optional `max_length` counts generated tokens after BOS and defaults to
+at most 512, bounded by the checkpoint's positional encoding capacity.
 `transfer_audio` renders that segment and returns a `TransferResult`:
 
 | Field | Description |

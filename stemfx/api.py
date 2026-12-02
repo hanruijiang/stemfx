@@ -25,7 +25,6 @@ import torchaudio
 
 from stemfx.model import StemFX as _StemFXNet
 from stemfx.tokenizer import FXChainTokenizer
-from stemfx.weights import resolve_checkpoint
 
 
 SAMPLE_RATE = 44100
@@ -104,14 +103,21 @@ class StemFX:
               - path to a mixture wav (str / Path) — separated internally;
               - dict with keys ``vocals``, ``bass``, ``drums``, ``other``
                 (each a (2, T) float32 tensor at 44.1 kHz);
-              - a list of the above for batched embedding.
+              - a sequence of the above for batched embedding.
 
         Returns:
             ``torch.Tensor`` of shape ``(D,)`` for a single source, or
-            ``(B, D)`` for a list.
+            ``(B, D)`` for a sequence.
         """
-        single = not isinstance(source, list)
-        items = [source] if single else list(source)
+        single = isinstance(source, (str, os.PathLike, dict))
+        if single:
+            items = [source]
+        elif isinstance(source, Sequence):
+            items = list(source)
+        else:
+            raise TypeError("Unsupported embedding source")
+        if not items:
+            raise ValueError("Embedding batch cannot be empty")
 
         stems_list = [self._to_stems(s) for s in items]
         stems_batch = {
@@ -129,7 +135,7 @@ class StemFX:
         self,
         orig_emb: torch.Tensor,
         target_emb: torch.Tensor,
-        max_length: int = 512,
+        max_length: Optional[int] = None,
     ) -> Dict[str, List[Dict]]:
         """Predict a per-stem FX chain from a pair of embeddings.
 
@@ -167,7 +173,7 @@ class StemFX:
         *,
         normalize_loudness: bool = True,
         target_lufs: float = -23.0,
-        max_length: int = 512,
+        max_length: Optional[int] = None,
     ) -> TransferResult:
         """End-to-end: embed both inputs, predict chain, render audio.
 
@@ -195,7 +201,7 @@ class StemFX:
             if steps:
                 fx = FXChain(steps)
                 audio_np = fx(audio_np, SAMPLE_RATE)
-            processed[stem] = torch.from_numpy(audio_np)
+            processed[stem] = torch.from_numpy(np.ascontiguousarray(audio_np, dtype=np.float32))
 
         if normalize_loudness:
             processed = {k: _loudness_normalize(v, target_lufs) for k, v in processed.items()}
@@ -249,44 +255,20 @@ class StemFX:
         self,
         emb_orig: torch.Tensor,        # (1, D), L2-normalized
         emb_tgt: torch.Tensor,         # (1, D), L2-normalized
-        max_length: int,
+        max_length: Optional[int],
     ) -> Dict[str, List[Dict]]:
-        gen = self._net.generator
-        encoder_dim = gen.encoder_dim
-        embedding_pairs = torch.cat([emb_orig, emb_tgt], dim=1)
-
-        emb_o = embedding_pairs[:, :encoder_dim]
-        emb_a = embedding_pairs[:, encoder_dim:]
-        memory = torch.cat(
-            [gen.embedding_proj(emb_o).unsqueeze(1), gen.embedding_proj(emb_a).unsqueeze(1)],
-            dim=1,
+        tokens = self._net.generator.generate(
+            torch.cat([emb_orig, emb_tgt], dim=1),
+            max_length=max_length,
+            bos_token_idx=self._tokenizer.bos_token_idx,
+            eos_token_idx=self._tokenizer.eos_token_idx,
         )
-        if hasattr(gen, "memory_pos_embedding"):
-            memory = memory + gen.memory_pos_embedding.unsqueeze(0)
-
-        bos = self._tokenizer.bos_token_idx
-        eos = self._tokenizer.eos_token_idx
-        tokens: List[int] = [bos]
-        values: List[float] = [0.0]
-
-        for _ in range(max_length):
-            toks = torch.tensor([tokens], dtype=torch.long, device=self._device)
-            tok_emb = gen.pos_encoding(gen.token_embedding(toks))
-            mask = gen._generate_square_subsequent_mask(toks.size(1)).to(self._device)
-            dec_out = gen.transformer_decoder(tgt=tok_emb, memory=memory, tgt_mask=mask)
-            logits = gen.token_head(dec_out[:, -1, :])
-            next_tok = int(logits.argmax(dim=-1).item())
-
-            if next_tok == eos:
-                tokens.append(next_tok); values.append(0.0); break
-
-            if self._tokenizer.is_value_token(next_tok):
-                bin_idx = next_tok - self._tokenizer.value_token_start
-                tokens.append(next_tok)
-                values.append(bin_idx / 100.0)
-            else:
-                tokens.append(next_tok)
-                values.append(0.0)
+        values = [
+            (token - self._tokenizer.value_token_start)
+            / (self._tokenizer.NUM_VALUE_BINS - 1)
+            if self._tokenizer.is_value_token(token) else 0.0
+            for token in tokens
+        ]
 
         meta = self._tokenizer.decode_fx_chain(tokens, values)
         out: Dict[str, List[Dict]] = {s: [] for s in STEM_NAMES}

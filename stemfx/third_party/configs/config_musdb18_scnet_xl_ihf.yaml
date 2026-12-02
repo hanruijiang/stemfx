@@ -1,6 +1,5 @@
 audio:
   chunk_size: 485100 # 44100 * 11
-  num_channels: 2
   sample_rate: 44100
 
 model:

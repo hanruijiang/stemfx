@@ -13,12 +13,6 @@ from typing import Dict, Tuple, Optional
 from multiafx import registry as _registry
 
 
-def dequantize_value(bin_idx: int, num_bins: int = 101) -> float:
-    """Dequantize a bin index back to a normalized value in [0, 1]."""
-    bin_idx = max(0, min(num_bins - 1, bin_idx))
-    return bin_idx / (num_bins - 1)
-
-
 # Auto-generate effect-specific parameter ranges from multiafx registry: (min_val, max_val, log_scale)
 PARAM_RANGES: Dict[str, Tuple[float, float, bool]] = {}
 for _name in _registry.list_effects():
@@ -66,14 +60,6 @@ def denormalize_param(normalized: float, param_name: str, effect_type: str) -> f
 def get_all_param_keys() -> list:
     """Get list of all effect-specific parameter keys."""
     return list(PARAM_RANGES.keys())
-
-
-def is_log_scale(param_name: str, effect_type: str) -> bool:
-    """Check if a parameter uses log-scale normalization."""
-    key = f"{effect_type}_{param_name}"
-    if key not in PARAM_RANGES:
-        return False
-    return PARAM_RANGES[key][2]
 
 
 def get_param_range(param_name: str, effect_type: str) -> Optional[Tuple[float, float]]:
