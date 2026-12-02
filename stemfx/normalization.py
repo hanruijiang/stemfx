@@ -1,5 +1,5 @@
 """
-Parameter normalization utilities for multilib FX chain prediction.
+Parameter normalization utilities for multiafx FX chain prediction.
 
 Converts predicted normalized FX parameters back to their original ranges
 with support for both linear and log-scale parameters.

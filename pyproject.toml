@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Pretrained mixing-style inference and FX chain prediction"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.13"
 authors = [{name = "Barry Cheng", email = "im31132@gmail.com"}]
 keywords = ["audio", "mixing", "style-transfer", "music-information-retrieval"]
 classifiers = [
@@ -26,7 +26,7 @@ dependencies = [
     "numpy>=1.24,<2.0",
     "pyloudnorm>=0.1.1",
     "huggingface_hub>=0.20",
-    "multiafx>=0.1.0",
+    "multiafx==0.1.1",
 ]
 
 [project.optional-dependencies]

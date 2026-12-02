@@ -2,9 +2,7 @@
 
 **Yuan-Chiao Cheng, Jui-Te Wu, Brian Chen, Yen-Tung Yeh, Yu-Hua Chen, Yi-Hsuan Yang**
 
-Inference-only adaptation of the implementation of the ISMIR 2026 paper *"StemFX: Learning
-Mixing Style Representations via Autoregressive FX Chain Prediction on
-Source-Separated Stems"*.
+Pretrained music mixing-style inference based on the ISMIR 2026 paper.
 
 [**Paper**](https://arxiv.org/abs/2607.15634) &nbsp;|&nbsp;
 [**Demo**](https://barry-mir.github.io/stemfx-demo/) &nbsp;|&nbsp;
@@ -34,14 +32,10 @@ prediction, and audio rendering with the pretrained StemFX checkpoint.
 pip install .
 ```
 
-Python 3.10+ is required. The StemFX checkpoint is downloaded from the
-Hugging Face Hub on first use. Checkpoints must support PyTorch weights-only
-loading. Provide four pre-separated stems sampled at 44.1 kHz; this package
-does not separate mixtures, read audio files, or resample audio.
-Install the SoX executable for rendering SoX-based effects (for example,
-`sudo apt install sox` on Debian/Ubuntu or `brew install sox` on macOS).
-Keep the multiafx registry version compatible with the checkpoint: changing
-effect names or parameter ranges can change its token vocabulary and decoding.
+Python 3.10–3.12 is supported. The pretrained checkpoint is downloaded from
+the Hugging Face Hub on first use. Provide four pre-separated stems at 44.1 kHz.
+Install SoX to render SoX effects (`sudo apt install sox` on Debian/Ubuntu or
+`brew install sox` on macOS).
 
 ## Inference
 
@@ -82,12 +76,17 @@ sf.write("transferred.wav", result.mix.detach().cpu().numpy().T,
          result.sample_rate)
 ```
 
-The inference wrapper crops or pads each stem to 10 seconds at 44.1 kHz.
-`embed()` accepts a single stems dictionary or a non-empty sequence of dictionaries.
+Stems are real-valued tensors of shape `(T,)`, `(1, T)` or `(2, T)`.
+Each stem is converted to stereo and cropped or padded to 10 seconds.
+`embed()` returns a normalized embedding for a stems dictionary or a batch of
+embeddings for a non-empty sequence of dictionaries.
+
 FX prediction uses greedy decoding with quantized parameter tokens.
-The optional `max_length` counts generated tokens after BOS and defaults to
-at most 512, bounded by the checkpoint's positional encoding capacity.
-`transfer_audio` renders that segment and returns a `TransferResult`:
+The optional `max_length` counts tokens generated after BOS and defaults to
+at most 512, subject to the model's positional encoding capacity.
+`transfer_audio()` renders the original segment and returns a `TransferResult`.
+By default, it targets −23 LUFS for the mix and applies a common gain to the
+output stems to preserve their relative levels. The mix has a peak limit of 0.95.
 
 | Field | Description |
 | --- | --- |

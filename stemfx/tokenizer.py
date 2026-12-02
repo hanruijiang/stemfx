@@ -1,5 +1,5 @@
 """
-Tokenization system for multilib FX chain prediction.
+Tokenization system for multiafx FX chain prediction.
 
 Builds the pretrained FX vocabulary and decodes predicted token sequences.
 Uses effect-specific parameter names to avoid ambiguity.
@@ -10,13 +10,12 @@ from typing import Dict, List
 from stemfx.normalization import denormalize_param, get_all_param_keys
 from multiafx import registry as _registry
 
-# Build a name->EffectDef dict for compatibility with the original tokenizer code.
+# Effect definitions used by the vocabulary.
 EFFECT_REGISTRY = {name: _registry.get(name) for name in _registry.list_effects()}
-
 
 class FXChainTokenizer:
     """
-    Tokenizer for multilib FX chain sequences with effect-specific parameter names.
+    Tokenizer for multiafx FX chain sequences with effect-specific parameter names.
 
     Vocabulary structure:
         [0-3]          Special: [PAD], [BOS], [EOS], [SEP]
@@ -36,7 +35,7 @@ class FXChainTokenizer:
     STEMS = ['vocals', 'bass', 'drums', 'other']
 
     # FX types from registry (sorted alphabetically)
-    FX_TYPES = sorted(EFFECT_REGISTRY.keys())
+    FX_TYPES = sorted(EFFECT_REGISTRY)
 
     # Number of quantization bins for continuous values
     NUM_VALUE_BINS = 101  # 0.00, 0.01, ..., 1.00
@@ -87,7 +86,6 @@ class FXChainTokenizer:
             idx += 1
         self.value_token_end = idx - 1
 
-
     @property
     def vocab_size(self) -> int:
         """Get vocabulary size."""
@@ -119,7 +117,7 @@ class FXChainTokenizer:
 
     def decode_fx_chain(self, tokens: List[int]) -> Dict:
         """
-        Decode token sequence back to multilib FX metadata structure.
+        Decode token sequence back to multiafx FX metadata structure.
 
         Args:
             tokens: List of token indices

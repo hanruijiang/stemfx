@@ -1,4 +1,4 @@
-"""StemFX: Mixing style representation learning via autoregressive FX chain prediction.
+"""StemFX: Pretrained mixing-style inference and FX chain prediction.
 
 Public API::
 
@@ -91,7 +91,11 @@ def load(
         max_seq_len=args.get("max_seq_len", 512),
         pad_token_idx=tokenizer.pad_token_idx,
     )
-    net.load_state_dict(ckpt["model_state_dict"], strict=True)
+    state_dict = ckpt["model_state_dict"]
+    for key in list(state_dict):
+        if key.startswith("generator.value_head."):
+            del state_dict[key]
+    net.load_state_dict(state_dict, strict=True)
     net.to(dev).eval()
 
     return StemFX(net=net, tokenizer=tokenizer, device=dev)

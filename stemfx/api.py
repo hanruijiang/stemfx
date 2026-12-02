@@ -14,6 +14,8 @@ Both run the default StemFX paper checkpoint loaded via :py:func:`load`.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import shutil
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
@@ -33,9 +35,7 @@ STEM_NAMES = ("vocals", "bass", "drums", "other")
 StemDict = Dict[str, torch.Tensor]
 
 
-# --------------------------------------------------------------------------- #
 #  TransferResult
-# --------------------------------------------------------------------------- #
 @dataclass
 class TransferResult:
     """Bundle of audio + chain returned by :py:meth:`StemFX.transfer_audio`."""
@@ -69,9 +69,7 @@ def _fmt(v) -> str:
     return str(v)
 
 
-# --------------------------------------------------------------------------- #
 #  StemFX
-# --------------------------------------------------------------------------- #
 class StemFX:
     """High-level inference wrapper for the StemFX paper model.
 
@@ -88,14 +86,13 @@ class StemFX:
         self._tokenizer = tokenizer
         self._device = device
 
-    # ------------------------------------------------------------------ embed
     def embed(self, source: StemDict | Sequence[StemDict]) -> torch.Tensor:
         """Compute the L2-normalized mixing-style embedding.
 
         Args:
             source: One of
               - dict with keys ``vocals``, ``bass``, ``drums``, ``other``
-                (each a (2, T) float32 tensor at 44.1 kHz);
+                (each a (T,), (1, T), or (2, T) real tensor at 44.1 kHz);
               - a non-empty sequence of such dictionaries for batched embedding.
 
         Returns:
@@ -112,18 +109,9 @@ class StemFX:
         if not items:
             raise ValueError("Embedding batch cannot be empty")
 
-        stems_list = [self._to_stems(s) for s in items]
-        stems_batch = {
-            k: torch.stack([d[k] for d in stems_list], dim=0).to(self._device)
-            for k in STEM_NAMES
-        }
-
-        with torch.no_grad():
-            emb = self._net._encode_stems(stems_batch)
-            emb = F.normalize(emb, p=2, dim=-1)
+        emb = self._embed_batch([self._to_stems(s) for s in items])
         return emb[0] if single else emb
 
-    # ---------------------------------------------------------------- transfer
     def transfer(
         self,
         orig_emb: torch.Tensor,
@@ -163,7 +151,6 @@ class StemFX:
             max_length=max_length,
         )
 
-    # ----------------------------------------------------------- transfer_audio
     def transfer_audio(
         self,
         orig: StemDict,
@@ -175,19 +162,20 @@ class StemFX:
     ) -> TransferResult:
         """End-to-end: embed both inputs, predict chain, render audio.
 
-        The chain is applied to the **original** pre-separated stems. When ``normalize_loudness`` is true
-        each output stem and the downmix are normalized to ``target_lufs``.
+        The chain is applied to the original stems. Loudness normalization
+        and peak protection use a common gain for all output stems.
         """
         orig_stems = self._to_stems(orig)
         target_stems = self._to_stems(target)
 
-        with torch.no_grad():
-            orig_batch = {k: v.unsqueeze(0).to(self._device) for k, v in orig_stems.items()}
-            tgt_batch = {k: v.unsqueeze(0).to(self._device) for k, v in target_stems.items()}
-            emb_orig = F.normalize(self._net._encode_stems(orig_batch), p=2, dim=-1)
-            emb_tgt = F.normalize(self._net._encode_stems(tgt_batch), p=2, dim=-1)
-
+        emb_orig = self._embed_batch([orig_stems])
+        emb_tgt = self._embed_batch([target_stems])
         chain = self._predict_chain(emb_orig, emb_tgt, max_length=max_length)
+
+        if any(step["effect"].startswith("sox_")
+               for steps in chain.values() for step in steps):
+            if shutil.which("sox") is None:
+                raise RuntimeError("Install SoX to render SoX effects")
 
         # Apply chain to the original inference segments via multiafx.
         from multiafx import FXChain
@@ -198,21 +186,20 @@ class StemFX:
             if steps:
                 fx = FXChain(steps)
                 audio_np = fx(audio_np, SAMPLE_RATE)
+            if audio_np.shape != (2, SEGMENT_SAMPLES) or not np.isfinite(audio_np).all():
+                raise ValueError(f"Invalid rendered audio for {stem}")
             processed[stem] = torch.from_numpy(np.ascontiguousarray(audio_np, dtype=np.float32))
 
-        if normalize_loudness:
-            processed = {k: _loudness_normalize(v, target_lufs) for k, v in processed.items()}
-
         mix = sum(processed.values())
-        if normalize_loudness:
-            mix = _loudness_normalize(mix, target_lufs)
-        peak = mix.abs().max()
-        if peak > 0.95:
-            mix = mix * (0.95 / peak)
+        peak = mix.abs().max().item()
+        gain = _loudness_gain(mix, target_lufs) if normalize_loudness else 1.0
+        if peak > 0:
+            gain = min(gain, 0.95 / peak)
+        processed = {k: v * gain for k, v in processed.items()}
+        mix = sum(processed.values())
 
         return TransferResult(audio=processed, chain=chain, mix=mix, sample_rate=SAMPLE_RATE)
 
-    # ============================================================= internals
     def _to_stems(self, source: StemDict) -> StemDict:
         """Validate and prepare four pre-separated stems at 44.1 kHz."""
         if not isinstance(source, dict):
@@ -223,6 +210,14 @@ class StemFX:
                 raise KeyError(f"stems dict missing required key {name!r}")
             stems[name] = _ensure_segment(source[name])
         return stems
+
+    @torch.no_grad()
+    def _embed_batch(self, stems_list: Sequence[StemDict]) -> torch.Tensor:
+        batch = {
+            k: torch.stack([stems[k].to(self._device) for stems in stems_list])
+            for k in STEM_NAMES
+        }
+        return F.normalize(self._net._encode_stems(batch), p=2, dim=-1)
 
     @torch.no_grad()
     def _predict_chain(
@@ -245,9 +240,7 @@ class StemFX:
         return out
 
 
-# --------------------------------------------------------------------------- #
 #  Helpers
-# --------------------------------------------------------------------------- #
 def _ensure_segment(audio: torch.Tensor) -> torch.Tensor:
     """Crop/pad to exactly 10 s, ensure stereo float32."""
     if not isinstance(audio, torch.Tensor):
@@ -263,20 +256,20 @@ def _ensure_segment(audio: torch.Tensor) -> torch.Tensor:
         audio = audio.unsqueeze(0).repeat(2, 1)
     if audio.shape[0] == 1:
         audio = audio.repeat(2, 1)
-    elif audio.shape[0] > 2:
-        audio = audio[:2]
+    elif audio.shape[0] != 2:
+        raise ValueError("Expected channels-first audio with one or two channels")
     T = audio.shape[1]
     if T >= SEGMENT_SAMPLES:
         return audio[:, :SEGMENT_SAMPLES]
     return torch.nn.functional.pad(audio, (0, SEGMENT_SAMPLES - T))
 
 
-def _loudness_normalize(audio: torch.Tensor, target_lufs: float = -23.0) -> torch.Tensor:
+def _loudness_gain(audio: torch.Tensor, target_lufs: float) -> float:
     import pyloudnorm as pyln
-    meter = pyln.Meter(SAMPLE_RATE)
-    audio_np = audio.cpu().numpy().astype(np.float32)
-    integrated = meter.integrated_loudness(audio_np.T)
+
+    if not math.isfinite(target_lufs):
+        raise ValueError("target_lufs must be finite")
+    integrated = pyln.Meter(SAMPLE_RATE).integrated_loudness(audio.numpy().T)
     if not np.isfinite(integrated) or integrated < -70:
-        return audio
-    out = pyln.normalize.loudness(audio_np.T, integrated, target_lufs).T
-    return torch.from_numpy(out.astype(np.float32))
+        return 1.0
+    return 10.0 ** ((target_lufs - integrated) / 20.0)

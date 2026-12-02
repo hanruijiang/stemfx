@@ -15,7 +15,6 @@ import torch.nn.functional as F
 import torchaudio
 import math
 
-
 class MelSpectrogramPreprocessor(nn.Module):
     """
     Converts raw audio stems to 8-channel mel spectrogram.
@@ -26,10 +25,6 @@ class MelSpectrogramPreprocessor(nn.Module):
 
     def __init__(self, sample_rate=44100, n_fft=2048, hop_length=512, n_mels=80, channels=8):
         super().__init__()
-        self.sample_rate = sample_rate
-        self.n_fft = n_fft
-        self.hop_length = hop_length
-        self.n_mels = n_mels
 
         # Mel spectrogram transform
         self.mel_transform = torchaudio.transforms.MelSpectrogram(
@@ -75,7 +70,6 @@ class MelSpectrogramPreprocessor(nn.Module):
 
         return mel_spec
 
-
 class FiLMLayer(nn.Module):
     """Feature-wise Linear Modulation layer."""
 
@@ -101,7 +95,6 @@ class FiLMLayer(nn.Module):
         beta = beta.view(*shape)
 
         return gamma * x + beta
-
 
 class RotaryPositionEmbedding(nn.Module):
     """Rotary Position Embedding (RoPE) for transformer attention."""
@@ -144,10 +137,9 @@ class RotaryPositionEmbedding(nn.Module):
         out = out.flatten(-2)  # (..., head_dim)
         return out
 
-
 class BandFeatureProjection(nn.Module):
     """
-    Per-band feature projection replacing SubSpectrogramCNN.
+    Per-band convolutional feature projection.
 
     Two-layer conv projection (Conformer/Whisper style):
     1. Conv2d with small kernel learns local frequency patterns within the sub-band
@@ -200,7 +192,6 @@ class BandFeatureProjection(nn.Module):
         x = x.squeeze(2)      # (B, D, T)
         return x
 
-
 class AxialTransformerBlock(nn.Module):
     """
     Axial transformer block with time-axis and frequency-axis self-attention.
@@ -211,7 +202,6 @@ class AxialTransformerBlock(nn.Module):
 
     def __init__(self, d_model, num_heads, ffn_dim, dropout=0.1):
         super().__init__()
-        self.d_model = d_model
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
 
@@ -254,7 +244,6 @@ class AxialTransformerBlock(nn.Module):
         # RoPE for time and freq axes
         self.time_rope = RotaryPositionEmbedding(self.head_dim)
         self.freq_rope = RotaryPositionEmbedding(self.head_dim)
-
 
     def _attention(self, x, q_proj, k_proj, v_proj, out_proj, attn_dropout, rope):
         """
@@ -352,7 +341,6 @@ class AxialTransformerBlock(nn.Module):
 
         return x
 
-
 class SubSpectrogramCNN(nn.Module):
     """
     CNN module for processing a single sub-spectrogram band.
@@ -363,10 +351,6 @@ class SubSpectrogramCNN(nn.Module):
 
     def __init__(self, split_size, channels, out_channels=64):
         super().__init__()
-        self.split_size = split_size
-        self.channels = channels
-        self.out_channels = out_channels
-
         sub_size = max(1, split_size // 10)  # Vertical pooling size
 
         # First conv layer
@@ -415,7 +399,6 @@ class SubSpectrogramCNN(nn.Module):
 
         return x  # (B, out_channels, H', W')
 
-
 class AttentionPooling(nn.Module):
     """
     Attention pooling layer for temporal aggregation.
@@ -426,8 +409,6 @@ class AttentionPooling(nn.Module):
 
     def __init__(self, input_dim, hidden_dim=128, output_dim=512):
         super().__init__()
-        self.input_dim = input_dim
-        self.output_dim = output_dim
 
         # Attention mechanism (operates on each time frame)
         self.attention = nn.Sequential(
@@ -469,10 +450,9 @@ class AttentionPooling(nn.Module):
 
         return output
 
-
 class BandSplitEncoder(nn.Module):
     """
-    Band-split axial transformer encoder for 8-channel stem input.
+    Band-split encoder for 8-channel stem input.
 
     Architecture:
     1. Split mel-spectrogram into K overlapping sub-bands
@@ -503,14 +483,8 @@ class BandSplitEncoder(nn.Module):
         backbone='cnn'
     ):
         super().__init__()
-        self.sample_rate = sample_rate
-        self.n_fft = n_fft
-        self.hop_length = hop_length
-        self.n_mels = n_mels
         self.split_size = split_size
         self.overlap = overlap
-        self.channels = channels
-        self.cnn_out_channels = cnn_out_channels
         if backbone not in ("cnn", "roformer"):
             raise ValueError(f"Unsupported encoder backbone: {backbone!r}")
         self.backbone = backbone
@@ -535,7 +509,7 @@ class BandSplitEncoder(nn.Module):
             i += 1
 
         if backbone == 'cnn':
-            # CNN backbone: per-band SubSpectrogramCNN (v1 architecture)
+            # CNN backbone: per-band SubSpectrogramCNN
             self.subnet_cnns = nn.ModuleList([
                 SubSpectrogramCNN(split_size, channels, out_channels=cnn_out_channels)
                 for _ in range(self.n_subbands)
@@ -548,7 +522,7 @@ class BandSplitEncoder(nn.Module):
 
             total_channels = cnn_out_channels * self.n_subbands * self.freq_dim
         else:
-            # Roformer backbone: shared projection + axial transformer (v2 architecture)
+            # Roformer backbone: shared projection + axial transformer
             self.band_projection = BandFeatureProjection(
                 in_channels=channels,
                 out_dim=D,
@@ -576,7 +550,7 @@ class BandSplitEncoder(nn.Module):
 
     def forward(self, stems_dict, film_params=None):
         """
-        Forward pass through band-split axial transformer encoder.
+        Forward pass through the band-split encoder.
 
         Args:
             stems_dict: Dict with keys ['vocals', 'bass', 'drums', 'other']
@@ -591,7 +565,6 @@ class BandSplitEncoder(nn.Module):
         # Convert stems to mel spectrogram
         x = self.mel_preprocessor(stems_dict)  # (B, 8, n_mels, time_frames)
 
-
         B = x.size(0)
 
         if self.backbone == 'cnn':
@@ -600,7 +573,7 @@ class BandSplitEncoder(nn.Module):
             return self._forward_roformer(x, film_params)
 
     def _forward_cnn(self, x, B, film_params):
-        """CNN backbone forward pass (v1 architecture)."""
+        """CNN backbone forward pass."""
         # Process first sub-band
         start_idx = 0
         end_idx = self.split_size
@@ -643,14 +616,12 @@ class BandSplitEncoder(nn.Module):
         batch_size, channels, freq, time = concat_features.shape
         flattened = concat_features.view(batch_size, channels * freq, time)
 
-
         embedding = self.attention_pooling(flattened)
-
 
         return embedding
 
     def _forward_roformer(self, x, film_params):
-        """Roformer backbone forward pass (v2 architecture)."""
+        """Roformer backbone forward pass."""
 
         # Extract per-band features using shared projection
         band_features = []
@@ -685,12 +656,9 @@ class BandSplitEncoder(nn.Module):
         B, K, T, D = x.shape
         x = x.permute(0, 1, 3, 2).reshape(B, K * D, T)
 
-
         embedding = self.attention_pooling(x)
 
-
         return embedding
-
 
 class MixingFeatureEncoder(nn.Module):
     """
@@ -708,7 +676,6 @@ class MixingFeatureEncoder(nn.Module):
 
     def __init__(self, feature_dim, n_subbands, hidden_dim=256, backbone='cnn', cnn_out_channels=64):
         super().__init__()
-        self.feature_dim = feature_dim
         self.n_subbands = n_subbands
         if backbone not in ("cnn", "roformer"):
             raise ValueError(f"Unsupported encoder backbone: {backbone!r}")
@@ -749,12 +716,9 @@ class MixingFeatureEncoder(nn.Module):
         D = self._D
         N = self._N_BLOCKS
 
-
         h = self.feature_mlp(features)
 
-
         film_flat = self.film_head(h)
-
 
         film_params = {}
         idx = 0
@@ -774,7 +738,6 @@ class MixingFeatureEncoder(nn.Module):
                 film_params[f'block_{i}_beta'] = film_flat[:, idx:idx + D]; idx += D
 
         return film_params
-
 
 class BSFiLMEncoder(nn.Module):
     """
@@ -815,7 +778,7 @@ class BSFiLMEncoder(nn.Module):
             backbone=backbone
         )
 
-        # FiLM parameter generator (disabled in ablation mode)
+        # FiLM parameter generator
         if use_film:
             self.film_encoder = MixingFeatureEncoder(
                 feature_dim=feature_dim,
@@ -843,9 +806,7 @@ class BSFiLMEncoder(nn.Module):
 
             film_params = self.film_encoder(mixing_features)
 
-
         # Encode audio (with or without FiLM conditioning)
         embedding = self.audio_encoder(stems_dict, film_params=film_params)  # (B, embed_dim)
-
 
         return embedding

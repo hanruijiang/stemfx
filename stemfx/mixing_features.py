@@ -2,15 +2,9 @@
 Mixing feature extraction for inference.
 """
 
-import logging
-
 import torch
 import torchaudio
 
-
-# =============================================================================
-# Mixing Feature Extraction
-# =============================================================================
 
 class MixingFeatureExtractor:
     """Extract interpretable mixing features from audio stems."""
@@ -49,7 +43,7 @@ class MixingFeatureExtractor:
                        Each value is tensor of shape (2, T) for stereo
 
         Returns:
-            features: Dict of extracted features
+            A 64-element mixing feature vector.
         """
         features = {}
 
@@ -83,23 +77,16 @@ class MixingFeatureExtractor:
 
         # RMS
         rms = torch.sqrt(torch.mean(audio ** 2, dim=-1))  # (2,)
-        # Ensure rms is 1D
-        if rms.dim() > 1:
-            rms = rms.squeeze()
         features.append(rms)
 
         # Crest factor
         peak = torch.max(torch.abs(audio), dim=-1)[0]  # (2,)
-        # Ensure peak is 1D
-        if peak.dim() > 1:
-            peak = peak.squeeze()
         crest = 20 * torch.log10(peak / (rms + 1e-8))
         features.append(crest)
 
         # Loudness (simplified LUFS approximation)
         loudness = self.compute_loudness(audio)
-        # loudness is a scalar tensor, expand to (2,) for stereo
-        loudness_stereo = torch.tensor([loudness.item(), loudness.item()], device=audio.device)
+        loudness_stereo = loudness.expand(2)
         features.append(loudness_stereo)  # Repeat for stereo
 
         return torch.cat(features)  # (6,)
@@ -140,7 +127,7 @@ class MixingFeatureExtractor:
         # Spectral flatness (geometric mean / arithmetic mean)
         flatness = torch.exp(torch.mean(torch.log(mel_spec + 1e-10))) / (torch.mean(mel_spec) + 1e-10)
 
-        features = torch.tensor([low_energy, mid_energy, high_energy, tilt, flatness], device=audio.device)
+        features = torch.stack([low_energy, mid_energy, high_energy, tilt, flatness])
         return features  # (5,)
 
     def extract_stereo(self, audio):
@@ -166,7 +153,7 @@ class MixingFeatureExtractor:
         E_side = torch.mean(side ** 2)
         msr = E_side / (E_mid + 1e-8)
 
-        features = torch.tensor([ild, corr, msr], device=L.device)
+        features = torch.stack([ild, corr, msr])
         return features  # (3,)
 
     def extract_masking(self, stems_dict):
@@ -214,41 +201,6 @@ class MixingFeatureExtractor:
         return loudness
 
     def _flatten_features(self, features):
-        """Flatten feature dict into a single vector."""
-        vectors = []
-        device = None
-        for key in sorted(features.keys()):
-            feat = features[key]
-            if isinstance(feat, torch.Tensor):
-                vectors.append(feat.flatten())
-                if device is None:
-                    device = feat.device
-            else:
-                if device is None:
-                    device = torch.device('cpu')  # Default to CPU if no tensor yet
-                vectors.append(torch.tensor([feat], device=device))
-
-        result = torch.cat(vectors)
-
-        # Clamp extreme values to prevent overflow
-        # Replace inf/-inf with large finite values
-        result = torch.clamp(result, min=-100.0, max=100.0)
-
-        # Replace NaN with zeros (NaN can occur for silent/corrupted audio)
-        # torch.clamp doesn't handle NaN, so we must replace it explicitly
-        if torch.isnan(result).any():
-            nan_mask = torch.isnan(result)
-            nan_count = nan_mask.sum().item()
-            logging.getLogger(__name__).warning(
-                "%s NaN values in mixing features; replacing with zero", nan_count
-            )
-            result = torch.where(nan_mask, torch.zeros_like(result), result)
-
-        # Final sanity check
-        if torch.isinf(result).any():
-            raise ValueError(
-                f"Inf detected in features after clamping! This should not happen.\n"
-                f"Feature values: {result}"
-            )
-
-        return result
+        """Flatten features in the model's fixed key order."""
+        result = torch.cat([features[key].flatten() for key in sorted(features)])
+        return torch.nan_to_num(result.clamp(-100.0, 100.0), nan=0.0)

@@ -1,7 +1,7 @@
 """
 Transformer-based FX chain generator.
 
-Takes concatenated embeddings [emb_orig, emb_aug] and autoregressively
+Takes concatenated embeddings [emb_orig, emb_target] and autoregressively
 predicts FX chain token sequences with greedy decoding.
 """
 
@@ -51,14 +51,12 @@ class FXChainGenerator(nn.Module):
         - Positional encoding
         - Cross-attention memory (encoder embeddings as context)
         - Transformer decoder (6 layers, 8 heads)
-        - Dual output heads:
-            * Token head: 512 → vocab_size (categorical prediction)
-            * Value head: (512 + 512) → 1 (parameter-aware, concat hidden + prev token embedding)
+        - Token head: hidden_dim → vocab_size
     """
 
     def __init__(
         self,
-        vocab_size: int = 155,
+        vocab_size: Optional[int] = None,
         encoder_dim: int = 512,
         hidden_dim: int = 512,
         num_layers: int = 6,
@@ -84,13 +82,16 @@ class FXChainGenerator(nn.Module):
         """
         super().__init__()
 
-        self.encoder_dim = encoder_dim
+        if vocab_size is None:
+            from stemfx.tokenizer import FXChainTokenizer
 
-        # ===== Embedding Layers =====
+            vocab_size = FXChainTokenizer().vocab_size
+
+        self.encoder_dim = encoder_dim
 
         # Shared projection: encoder_dim (512) → hidden_dim (512)
         # Applied separately to emb_orig and emb_aug → 1 memory token each.
-        # Total: 2 memory tokens (1 from original + 1 from augmented).
+        # Total: 2 memory tokens (1 from original + 1 from target).
         # Weight sharing ensures both embeddings are projected into the same space.
         self.embedding_proj = nn.Sequential(
             nn.Linear(encoder_dim, hidden_dim),
@@ -102,7 +103,7 @@ class FXChainGenerator(nn.Module):
 
         # Memory position embedding: distinguishes original (slot 0) from target (slot 1).
         # Without this, cross-attention is permutation-invariant over memory tokens,
-        # making the decoder unable to tell which embedding is original vs augmented.
+        # making the decoder unable to tell which embedding is original vs target.
         self.memory_pos_embedding = nn.Parameter(torch.randn(2, hidden_dim) * 0.02)
 
         # Token embedding for input sequence
@@ -110,8 +111,6 @@ class FXChainGenerator(nn.Module):
 
         # Positional encoding
         self.pos_encoding = PositionalEncoding(hidden_dim, max_seq_len, dropout)
-
-        # ===== Transformer Decoder =====
 
         decoder_layer = nn.TransformerDecoderLayer(
             d_model=hidden_dim,
@@ -128,21 +127,8 @@ class FXChainGenerator(nn.Module):
             num_layers=num_layers
         )
 
-        # ===== Output Heads =====
-
         # Token head: Predict next token from vocabulary
         self.token_head = nn.Linear(hidden_dim, vocab_size)
-
-        # Retained for strict compatibility with pretrained checkpoints.
-        # Value head: Parameter-aware continuous value prediction in [0, 1]
-        # Concatenates decoder hidden state with previous token's embedding (param name)
-        # so the value head knows which parameter it's predicting for.
-        self.value_head = nn.Sequential(
-            nn.Linear(hidden_dim * 2, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim // 2, 1)
-        )
 
         # Initialize weights
         self._init_weights()
@@ -155,7 +141,7 @@ class FXChainGenerator(nn.Module):
             with torch.no_grad():
                 self.token_embedding.weight[self.token_embedding.padding_idx].fill_(0)
 
-        # Initialize output heads
+        # Initialize token head
         nn.init.normal_(self.token_head.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.token_head.bias)
 

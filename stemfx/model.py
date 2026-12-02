@@ -6,7 +6,7 @@ Pretrained encoder and generator for inference.
 
 import torch
 import torch.nn as nn
-from typing import Dict
+from typing import Dict, Optional
 
 from stemfx.encoder import BSFiLMEncoder
 from stemfx.mixing_features import MixingFeatureExtractor
@@ -19,8 +19,8 @@ class StemFX(nn.Module):
 
     Architecture:
         Original stems  → BSFiLM Encoder → emb_orig
-        Augmented stems → BSFiLM Encoder → emb_aug
-        [emb_orig, emb_aug] → FXChainGenerator → FX tokens
+        Target stems   → BSFiLM Encoder → emb_target
+        [emb_orig, emb_target] → FXChainGenerator → FX tokens
     """
 
     def __init__(
@@ -35,7 +35,7 @@ class StemFX(nn.Module):
         use_film: bool = True,
         encoder_backbone: str = 'cnn',
         # Generator config
-        vocab_size: int = 358,
+        vocab_size: Optional[int] = None,
         hidden_dim: int = 512,
         num_layers: int = 6,
         num_heads: int = 8,
@@ -46,7 +46,6 @@ class StemFX(nn.Module):
     ):
         super().__init__()
 
-        self.sample_rate = sample_rate
         self.use_film = use_film
         self.encoder_dim = encoder_dim
         self.feature_dim = feature_dim
